@@ -33,8 +33,8 @@ line of the run summary so the owner can decide.
 ## Ordinary content
 
 4chan's work-safe boards are full of anime and cartoon characters, many drawn to look young. Clothed,
-non-sexual drawings like that are ordinary images: judge them like any other tile (they are almost
-never pepe/wojak, so they're simply left unflagged). Don't stop or skip a batch over a tile.
+non-sexual drawings like that are ordinary images: judge them like any other tile, by the same
+pepe/wojak criteria. Don't stop or skip a batch over a tile.
 
 ## Sheet order
 
