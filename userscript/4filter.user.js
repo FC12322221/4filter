@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.0.0
+// @version      2.1.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -27,6 +27,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let filteredImageHashes = GM_getValue("filteredImageHashes", []).filter(e => e.trim() !== "");
 let alreadyNotifiedMD5s = GM_getValue("alreadyNotifiedMD5s", []);
+// Lists shared by every open tab. Each change re-reads the stored list first, so one tab doesn't
+// overwrite another tab's additions with its own stale copy.
+function updateStoredList(key, fn) {
+    const next = fn(GM_getValue(key, []));
+    GM_setValue(key, next);
+    return next;
+}
+const rememberNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyNotifiedMD5s", l => l.includes(md5) ? l : l.concat(md5)); };
+const forgetNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyNotifiedMD5s", l => l.filter(m => m !== md5)); };
+// Images you un-filtered from the corner pop-up: never hidden again by hash, even if another stored
+// hash is still close enough to match (and so never put back into 4chan X's MD5 filter).
+const isUnfiltered = md5 => !!md5 && GM_getValue("unfilteredMD5s", []).includes(md5);
+// Hashes you added yourself with the hide button: matches against them aren't news, so no pop-up.
+const isManualHash = h => !!h && GM_getValue("manualHashes", []).includes(h);
 const DEFAULT_SETTINGS = {
     use4chanX: true,
     hideCompletely: true,
@@ -194,8 +208,8 @@ function main() {
             <input type="checkbox" id="fourfilter-checkbox-mirrored" ${settings.matchMirrored ? "checked" : ""}><label for="fourfilter-checkbox-mirrored">Also match horizontally mirrored copies</label><br /><br />
             <b>4filter list</b><br />
             GitHub repository: <input type="text" id="fourfilter-github-repo" value="${settings.githubRepo || ""}" placeholder="owner/repo" /><br />
-            Access token: <input type="password" id="fourfilter-github-token" value="${settings.githubToken || ""}" placeholder="github_pat_…" autocomplete="off" /> <sup>[5]</sup><br />
-            Passphrase: <input type="password" id="fourfilter-filter-key" value="${settings.filterKey || ""}" placeholder="4filter passphrase" autocomplete="off" /> <sup>[6]</sup><br />
+            Access token: <input type="password" id="fourfilter-github-token" value="" placeholder="${settings.githubToken ? "saved (type to replace)" : "github_pat_…"}" autocomplete="new-password" data-lpignore="true" /> <sup>[5]</sup><br />
+            Passphrase: <input type="password" id="fourfilter-filter-key" value="" placeholder="${settings.filterKey ? "saved (type to replace)" : "4filter passphrase"}" autocomplete="new-password" data-lpignore="true" /> <sup>[6]</sup><br />
             <button type="button" id="fourfilter-open-review">Review new filters</button><br /><br />
             <input type="checkbox" id="fourfilter-checkbox-show-popup" ${settings.showNewFilterPopup ? "checked" : ""}><label for="fourfilter-checkbox-show-popup">Show corner popup for newly similarity-filtered images</label><br />
             <button type="button" id="fourfilter-clear-notified">Clear already-notified MD5 list</button><br /><br />
@@ -233,6 +247,7 @@ function main() {
         document.querySelector("#fourfilter-clear-notified")?.addEventListener("click", function() {
             alreadyNotifiedMD5s = [];
             GM_setValue("alreadyNotifiedMD5s", []);
+            GM_setValue("unfilteredMD5s", []);
             alert("Already-notified MD5 list cleared.");
         });
 
@@ -248,8 +263,16 @@ function main() {
             settings.showNewFilterPopup = document.querySelector("#fourfilter-checkbox-show-popup")?.checked ?? settings.showNewFilterPopup;
             settings.matchMirrored = document.querySelector("#fourfilter-checkbox-mirrored")?.checked ?? settings.matchMirrored;
             settings.githubRepo = (document.querySelector("#fourfilter-github-repo")?.value || "").trim();
-            settings.githubToken = (document.querySelector("#fourfilter-github-token")?.value || "").trim();
-            settings.filterKey = (document.querySelector("#fourfilter-filter-key")?.value || "").trim();
+            // The token and passphrase fields start empty (the saved values are never written into
+            // the page, where the browser's password manager and the site's own scripts could see
+            // them). Empty = keep what's saved. Clear the fields before reloading so the browser
+            // has nothing to offer to save.
+            const tokenField = document.querySelector("#fourfilter-github-token");
+            const keyField = document.querySelector("#fourfilter-filter-key");
+            if (tokenField?.value.trim()) settings.githubToken = tokenField.value.trim();
+            if (keyField?.value.trim()) settings.filterKey = keyField.value.trim();
+            if (tokenField) tokenField.value = "";
+            if (keyField) keyField.value = "";
             GM_setValue("settings", settings);
 
             let raw = document.querySelector("#fourfilter-hashes-textbox")?.value || "";
@@ -363,13 +386,12 @@ async function processOneImage(img, md5Collector) {
         }
 
         let match = findHashMatch(hash);
-        if (!match) return;
+        if (!match || isUnfiltered(md5)) return;
 
         hidePost(hash, post, false);
-        if (settings.showNewFilterPopup && md5 && !alreadyNotifiedMD5s.includes(md5)) {
+        if (settings.showNewFilterPopup && md5 && !GM_getValue("alreadyNotifiedMD5s", []).includes(md5) && !isManualHash(match.storedHash)) {
             queueNewFilterNotification(img, match, post);
-            alreadyNotifiedMD5s.push(md5);
-            GM_setValue("alreadyNotifiedMD5s", alreadyNotifiedMD5s);
+            rememberNotified(md5);
         }
         if (md5 && md5Collector && settings.use4chanX && is4chanXActive() && settings.addTo4chanXFilter) {
             md5Collector.push(md5);
@@ -501,8 +523,12 @@ function unfilterByIndex(idx) {
         item.post.querySelector("a.show-reply-button")?.click();
     }
 
+    // Other stored hashes may still be close enough to match this image, which used to hide it again
+    // on the next page load and put its MD5 straight back into 4chan X's filter. Remember it instead.
+    if (item.md5) updateStoredList("unfilteredMD5s", l => l.includes(item.md5) ? l : l.concat(item.md5).slice(-5000));
+
     // Also take this post's MD5 back out of 4chan X's filter, so it doesn't stay hidden there.
-    if (item.md5 && is4chanXActive() && settings.use4chanX) {
+    if (item.md5 && is4chanXActive()) {
         remove4chanXFilter(item.md5);
     }
 
@@ -543,11 +569,16 @@ function addHideButton(post) {
             const done = hidePost(aHash, post, true);
             const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false };
 
-            if (md5hash && !alreadyNotifiedMD5s.includes(md5hash)) {
-                alreadyNotifiedMD5s.push(md5hash);
-                GM_setValue("alreadyNotifiedMD5s", alreadyNotifiedMD5s);
+            if (md5hash && !GM_getValue("alreadyNotifiedMD5s", []).includes(md5hash)) {
+                rememberNotified(md5hash);
                 undo.md5Notified = true;
             }
+            if (!isManualHash(aHash)) {
+                updateStoredList("manualHashes", l => l.concat(aHash).slice(-20000));
+                undo.manualHashAdded = true;
+            }
+            // Hiding it yourself overrides an earlier un-filter of the same image.
+            if (md5hash && isUnfiltered(md5hash)) updateStoredList("unfilteredMD5s", l => l.filter(m => m !== md5hash));
 
             if (is4chanXActive() && settings.addTo4chanXFilter && md5hash) {
                 update4chanXFilter(md5hash);
@@ -629,10 +660,8 @@ function undoHide(n) {
         if (textbox) textbox.value = filteredImageHashes.join(",");
     }
     if (n.md5Filtered) remove4chanXFilter(n.md5);
-    if (n.md5Notified) {
-        alreadyNotifiedMD5s = alreadyNotifiedMD5s.filter(m => m !== n.md5);
-        GM_setValue("alreadyNotifiedMD5s", alreadyNotifiedMD5s);
-    }
+    if (n.md5Notified) forgetNotified(n.md5);
+    if (n.manualHashAdded) updateStoredList("manualHashes", l => l.filter(h => h !== n.hash));
     n.post.classList.remove("hidden");
     if (n.pressedHide) n.post.querySelector("a.show-reply-button")?.click();
 }
@@ -658,8 +687,10 @@ function edit4chanXFilter(transformLines) {
                 clearInterval(interval);
                 if (field) {
                     let lines = field.value.split("\n").map(s => s.trim()).filter(Boolean);
-                    field.value = transformLines(lines).join("\n");
+                    const next = transformLines(lines);
+                    field.value = next.join("\n");
                     field.dispatchEvent(new Event("change"));
+                    log(`4chan X MD5 filter: ${lines.length} -> ${next.length} lines`);
                 } else {
                     warn("4chan X's MD5 filter field didn't appear within 5 s; filter not updated.");
                 }
