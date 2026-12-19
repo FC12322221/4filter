@@ -415,7 +415,8 @@ async function buildBatch(page) {
             items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl });
         }
     }
-    queue = remaining;
+    // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
+    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen[q.md5] = NOW; trialDropped++; return false; });
     Object.assign(metrics, { failed, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
