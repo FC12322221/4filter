@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.1.0
+// @version      2.1.1
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -124,6 +124,7 @@ function main() {
             width: 98%; width: -moz-available; width: -webkit-fill-available;
             height: 100px; margin-bottom: 0.5em; color: inherit; background-color: inherit;
         }
+        #fourfilter-github-repo, #fourfilter-github-token, #fourfilter-filter-key { width: 22em; max-width: 100%; }
         input.fourfilter-indented-checkbox { margin-left: 2em; }
         input.fourfilter-indented-checkbox-2 { margin-left: 4em; }
         input[type=checkbox]:disabled + label { color: #888; }
