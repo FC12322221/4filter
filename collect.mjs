@@ -181,9 +181,15 @@ async function loadBoards() {
         const r = await getJson(`${API}/boards.json`);
         const exclude = new Set([...(CONFIG.excludeBoards || []), ...CONFIG.boards]);
         for (const b of r.json.boards) if (b.ws_board === 1 && !exclude.has(b.board)) TRIAL.add(b.board);
-        // Least recently polled first, so a run that hits the time limit picks up where the last one stopped.
-        const polled = b => (stats[b] && stats[b].lastPolled) || 0;
-        BOARDS = [...CONFIG.boards, ...[...TRIAL].sort((a, b) => polled(a) - polled(b))];
+        // Trial boards in order of expected value: matches found per minute of scanning, times the hours
+        // since the board was last scanned (fast boards lose images when skipped; nothing is starved).
+        // Boards without data yet get the median yield, so they still get measured.
+        const yieldOf = b => { const st = stats[b] || {}; return st.scanSeconds ? ((st.flagged || 0) + 1) / (st.scanSeconds / 60 + 1) : null; };
+        const known = [...TRIAL].map(yieldOf).filter(v => v != null).sort((a, b) => a - b);
+        const median = known.length ? known[Math.floor(known.length / 2)] : 1;
+        const hours = b => { const t = stats[b] && stats[b].lastPolled; return t ? Math.min(24, (NOW - t) / 3600e3) : 24; };
+        const priority = b => (yieldOf(b) ?? median) * hours(b);
+        BOARDS = [...CONFIG.boards, ...[...TRIAL].sort((a, b) => priority(b) - priority(a))];
     } catch (e) { log(`boards.json failed (${e.message}); established boards only`); }
 }
 const scanDeadline = () => NOW + (CONFIG.scanBudgetMinutes || 30) * 60e3;
@@ -512,7 +518,9 @@ async function main() {
     deadline = scanDeadline();
     for (const b of BOARDS) {
         if (Date.now() > deadline) { log(`scan time limit: /${b}/ and later boards wait for the next run`); break; }
+        const tb = Date.now();
         try { await scanBoard(b); } catch (e) { log(`/${b}/ failed: ${e.message}`); metrics.errors = (metrics.errors || []).concat(`/${b}/: ${e.message}`); }
+        if (stats[b]) stats[b].scanSeconds = (stats[b].scanSeconds || 0) + (Date.now() - tb) / 1000;
     }
     phase('scanBoards', t0);
     t0 = Date.now();
@@ -548,6 +556,8 @@ async function main() {
             reviewed: st.reviewed || 0, flagged: st.flagged || 0,
             hitRate: st.reviewed ? Math.round(1000 * (st.flagged || 0) / st.reviewed) / 10 + '%' : null,
             alreadyFiltered: st.alreadyFiltered || 0,
+            scanMinutes: Math.round((st.scanSeconds || 0) / 6) / 10,
+            matchesPerScanMinute: st.scanSeconds ? Math.round(100 * (st.flagged || 0) / (st.scanSeconds / 60)) / 100 : null,
             ...(TRIAL.has(b) ? { trial: true } : {}),
             quiet: !!(st.recentNew && st.recentNew.length >= CONFIG.quietPolls && st.recentNew.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold)),
         }];
