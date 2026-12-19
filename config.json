@@ -13,7 +13,6 @@
     "his"
   ],
   "hammingDistance": 15,
-  "knownDistance": 20,
   "clearedDistance": 10,
   "matchMirrored": true,
   "maxReviewPerRun": 3000,

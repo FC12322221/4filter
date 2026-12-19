@@ -105,8 +105,8 @@ function matchesList(w, list, limit = CONFIG.hammingDistance) {
     }
     return false;
 }
-// "Already filtered" uses the userscript's own distance (knownDistance): anything within it is hidden
-// in the browser already, so reviewing it would be wasted work.
+// "Already filtered": within knownDistance if set, else hammingDistance. It should equal the
+// userscript's Hamming distance setting (15), since anything within that is hidden in the browser.
 const matchesKnown = w => matchesList(w, knownWords, CONFIG.knownDistance ?? CONFIG.hammingDistance);
 const matchesRejected = w => matchesList(w, rejectedWords);
 
