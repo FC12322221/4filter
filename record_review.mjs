@@ -20,6 +20,12 @@ const byN = new Map(manifest.items.map(i => [i.n, i]));
 const dupByN = new Map((manifest.dups || []).map(d => [d.n, d]));
 const allFlagged = arg('--flagged'), allUnsure = arg('--unsure');
 const flagged = allFlagged.filter(n => !dupByN.has(n)), unsure = allUnsure.filter(n => !dupByN.has(n));
+// If only the second copy of an image was flagged (or marked unsure), the image itself still counts:
+// a miss on one layout shouldn't lose the pick. dupAnswers below keeps both raw answers for the test.
+for (const d of dupByN.values()) {
+    if (allFlagged.includes(d.n) && !flagged.includes(d.of)) { flagged.push(d.of); const i = unsure.indexOf(d.of); if (i >= 0) unsure.splice(i, 1); }
+    else if (allUnsure.includes(d.n) && !flagged.includes(d.of) && !unsure.includes(d.of)) unsure.push(d.of);
+}
 const answer = n => allFlagged.includes(n) ? 'flagged' : allUnsure.includes(n) ? 'unsure' : 'none';
 const dupAnswers = [...dupByN.values()].map(d => ({
     n: d.n, layout: d.layout, answer: answer(d.n), of: d.of, ofLayout: byN.get(d.of)?.layout, ofAnswer: answer(d.of),

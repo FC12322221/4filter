@@ -355,7 +355,7 @@ async function buildBatch(page) {
     let trialDropped = 0;
     const trialFull = q => TRIAL.has(q.board) && (trialTaken[q.board] || 0) >= trialCap;
     const remaining = [];
-    let skippedKnown = 0, skippedRejected = 0, skippedCleared = 0, failed = 0, deadSkipped = 0;
+    let skippedKnown = 0, skippedRejected = 0, skippedCleared = 0, failed = 0, deadSkipped = 0, retried = 0;
 
     // A thread that has fallen off the board takes its thumbnails with it (usually within hours on
     // fast boards). Once one of its thumbnails 404s, the rest of that thread's queue is dropped
@@ -369,7 +369,10 @@ async function buildBatch(page) {
         if (deadThreads.has(threadKey(q))) return { dead: true };
         let bytes;
         try { bytes = await getImage(`${IMG}/${q.board}/${q.tim}s.jpg`); }
-        catch (e) { if (e.status === 404 && !isLive(q)) deadThreads.add(threadKey(q)); return { failed: true }; }
+        catch (e) {
+            if (e.status === 404) { if (!isLive(q)) deadThreads.add(threadKey(q)); return { failed: true }; }
+            return { retry: true }; // rate limit, server or network error: try again next run
+        }
         const dataUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
         try { return { dataUrl, res: await page.evaluate(([u, s]) => window.hashAndPreview(u, s), [dataUrl, CONFIG.previewSize]) }; }
         catch (e) { return { failed: true }; }
@@ -400,6 +403,7 @@ async function buildBatch(page) {
         for (let k = 0; k < chunk.length; k++) {
             const q = chunk[k], r = results[k];
             if (!isCatalog(q) && capped >= cap && !r.failed && !r.dead) { remaining.push(q); continue; }
+            if (r.retry) { retried++; remaining.push(q); continue; }
             seen[q.md5] = NOW;
             if (r.dead) { deadSkipped++; continue; }
             if (r.failed) { failed++; continue; }
@@ -417,7 +421,7 @@ async function buildBatch(page) {
     }
     // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
     queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen[q.md5] = NOW; trialDropped++; return false; });
-    Object.assign(metrics, { failed, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
+    Object.assign(metrics, { failed, retried, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
     const reps = [];
