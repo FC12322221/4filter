@@ -1,0 +1,498 @@
+// 4filter collector
+// Reads 4chan's read-only JSON API, finds images not seen before and not already covered by the
+// filter list, hashes them exactly the way the 4filter userscript does (same canvas code,
+// run in Firefox), and lays them out as numbered contact sheets for review.
+//
+// Layout (DATA_DIR is a branch that is overwritten every run, so it never accumulates history):
+//   data/filters.txt                    accepted hashes (main branch)
+//   reviews/<batch>.json                review results (main branch)
+//   $DATA_DIR/state/threads.json        last-modified per thread, so unchanged threads are skipped
+//   $DATA_DIR/state/seen.json           MD5s already handled
+//   $DATA_DIR/state/queue.json          new images waiting for a batch slot
+//   $DATA_DIR/state/stats.json          per-board numbers
+//   $DATA_DIR/batches/<batch>/          sheet-NN.jpg.enc + manifest.json, removed once reviewed
+//
+// Everything image-bearing written to the repository is encrypted with FILTER_KEY (lib/secret.mjs):
+// sheets as whole files, previews as "enc1:" strings. Thumbnails in THUMBS_DIR stay on the runner.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { firefox, chromium } from 'playwright';
+import { encryptBuf, encryptStr } from './lib/secret.mjs';
+
+const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data-branch'));
+const API = (process.env.FOURCHAN_API || 'https://a.4cdn.org').replace(/\/$/, '');
+const IMG = (process.env.FOURCHAN_IMG || 'https://i.4cdn.org').replace(/\/$/, '');
+const BROWSER = process.env.BROWSER || 'firefox';
+const API_GAP_MS = Number(process.env.API_GAP_MS || 1100); // 4chan API rule: max 1 request per second
+// Thumbnails come from the CDN (not the API), so a few are fetched in parallel; the gap still caps
+// the overall rate (125 ms = at most 8 thumbnails a second).
+const IMG_GAP_MS = Number(process.env.IMG_GAP_MS || 125);
+const IMG_CONCURRENCY = Number(process.env.IMG_CONCURRENCY || 6);
+const NOW = Date.now();
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+/* ------------------------------------------------------------------ files */
+
+const readJson = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
+const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+
+const statePath = n => path.join(DATA_DIR, 'state', n);
+const threadsState = readJson(statePath('threads.json'), {});
+const seen = readJson(statePath('seen.json'), {});      // md5 -> timestamp
+let queue = readJson(statePath('queue.json'), []);       // [{md5, board, tim, thread, post, count, t}]
+const stats = readJson(statePath('stats.json'), {});
+const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: reviewed and not flagged
+
+function loadHashes(file) {
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split(/[\s,]+/).map(s => s.trim().toLowerCase()).filter(s => /^[0-9a-f]{64}$/.test(s));
+}
+// Your review decisions (feedback/<batch>.json, written by the userscript's review screen).
+function loadDecisions() {
+    const accepted = [], rejected = [], pending = [];
+    const fbDir = path.join(ROOT, 'feedback'), cDir = path.join(ROOT, 'candidates');
+    const decidedFiles = new Set(fs.existsSync(fbDir) ? fs.readdirSync(fbDir).filter(n => n.endsWith('.json')) : []);
+    // Flagged candidates you haven't reviewed yet: near-copies of these shouldn't be sent for review again.
+    if (fs.existsSync(cDir)) for (const f of fs.readdirSync(cDir).filter(n => n.endsWith('.json') && !decidedFiles.has(n))) {
+        const cands = readJson(path.join(cDir, f), null);
+        if (cands) for (const c of cands.candidates) pending.push(c.hash);
+    }
+    if (!decidedFiles.size) return { accepted, rejected, pending };
+    for (const f of decidedFiles) {
+        const fb = readJson(path.join(fbDir, f), null);
+        const cands = readJson(path.join(cDir, f), null);
+        if (!fb || !cands) continue;
+        const byId = new Map(cands.candidates.map(c => [c.id, c]));
+        for (const id of fb.accepted || []) { const c = byId.get(id); if (c) accepted.push(c.hash); }
+        // Rejections judged from unreadable previews aren't used to suppress anything.
+        if (!fb.ignoreRejections) for (const r of fb.rejected || []) { const c = byId.get(r.id); if (c) rejected.push(c.hash); }
+    }
+    return { accepted, rejected, pending };
+}
+const decisions = loadDecisions();
+const knownHashes = [...new Set([
+    ...loadHashes(path.join(ROOT, 'data', 'filters.txt')),
+    ...decisions.accepted,
+    ...decisions.pending,
+])];
+const rejectedWords = [...new Set(decisions.rejected)].map(h => hexToWordsEarly(h));
+function hexToWordsEarly(hex) { const w = new Uint32Array(8); for (let i = 0; i < 8; i++) w[i] = parseInt(hex.substr(i * 8, 8), 16) >>> 0; return w; }
+
+/* ------------------------------------------------------------------ hashing helpers (must match the userscript) */
+
+const hexToWords = hex => { const w = new Uint32Array(8); for (let i = 0; i < 8; i++) w[i] = parseInt(hex.substr(i * 8, 8), 16) >>> 0; return w; };
+const popcount32 = x => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return Math.imul((x + (x >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24; };
+const rev16 = v => { v = ((v >>> 1) & 0x5555) | ((v & 0x5555) << 1); v = ((v >>> 2) & 0x3333) | ((v & 0x3333) << 2); v = ((v >>> 4) & 0x0F0F) | ((v & 0x0F0F) << 4); return ((v >>> 8) & 0x00FF) | ((v & 0x00FF) << 8); };
+const flipWords = w => Uint32Array.from(w, x => ((rev16(x >>> 16) << 16) | rev16(x & 0xFFFF)) >>> 0);
+function distance(a, b, limit = 999) {
+    let d = 0;
+    for (let k = 0; k < 8; k++) { d += popcount32(a[k] ^ b[k]); if (d > limit) return d; }
+    return d;
+}
+const knownWords = knownHashes.map(hexToWords);
+function matchesList(w, list) {
+    const wf = CONFIG.matchMirrored ? flipWords(w) : null;
+    for (const k of list) {
+        if (distance(w, k, CONFIG.hammingDistance) <= CONFIG.hammingDistance) return true;
+        if (wf && distance(wf, k, CONFIG.hammingDistance) <= CONFIG.hammingDistance) return true;
+    }
+    return false;
+}
+const matchesKnown = w => matchesList(w, knownWords);
+const matchesRejected = w => matchesList(w, rejectedWords);
+
+// Images already reviewed and passed over. Near-blank hashes (mostly white or mostly dark images,
+// e.g. text screenshots) are left out, and a stricter distance is used, so a passed-over
+// screenshot can't hide a white-background wojak drawing.
+const isInformative = hex => { const w = hexToWords(hex); let ones = 0; for (const x of w) ones += popcount32(x); return ones > 56 && ones < 200; };
+let clearedWords = null;
+function matchesCleared(w) {
+    clearedWords ||= Object.keys(cleared).map(hexToWords);
+    const limit = CONFIG.clearedDistance;
+    const wf = CONFIG.matchMirrored ? flipWords(w) : null;
+    for (const k of clearedWords) {
+        if (distance(w, k, limit) <= limit) return true;
+        if (wf && distance(wf, k, limit) <= limit) return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------ polite HTTP */
+
+let lastApi = 0, lastImg = 0;
+const metrics = { apiRequests: 0, api304: 0, imgRequests: 0, imgBytes: 0, phases: {} };
+const phase = (name, t0) => { metrics.phases[name] = Math.round((Date.now() - t0) / 100) / 10; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Requests of one kind take turns through a chain, so parallel callers still respect the gap.
+const slots = { api: Promise.resolve(), img: Promise.resolve() };
+function throttle(kind) {
+    const gap = kind === 'api' ? API_GAP_MS : IMG_GAP_MS;
+    const turn = slots[kind].then(async () => {
+        const last = kind === 'api' ? lastApi : lastImg;
+        const wait = last + gap - Date.now();
+        if (wait > 0) await sleep(wait);
+        if (kind === 'api') lastApi = Date.now(); else lastImg = Date.now();
+    });
+    slots[kind] = turn;
+    return turn;
+}
+const HEADERS = { 'User-Agent': CONFIG.userAgent };
+
+async function getJson(url, ifModifiedSince) {
+    await throttle('api');
+    const headers = { ...HEADERS };
+    if (ifModifiedSince) headers['If-Modified-Since'] = ifModifiedSince;
+    const r = await fetch(url, { headers });
+    metrics.apiRequests++;
+    if (r.status === 304) { metrics.api304++; return { notModified: true }; }
+    if (r.status === 404) return { gone: true };
+    if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
+    return { json: await r.json(), lastModified: r.headers.get('last-modified') };
+}
+
+async function getImage(url) {
+    await throttle('img');
+    const r = await fetch(url, { headers: HEADERS });
+    metrics.imgRequests++;
+    if (!r.ok) { await r.body?.cancel(); throw Object.assign(new Error(`HTTP ${r.status} for ${url}`), { status: r.status }); }
+    const buf = Buffer.from(await r.arrayBuffer());
+    metrics.imgBytes += buf.length;
+    return buf;
+}
+
+/* ------------------------------------------------------------------ 1. find new images */
+
+async function scanBoard(board) {
+    const bs = threadsState[board] ||= { lastModified: null, threads: {} };
+    const st = stats[board] ||= { runs: 0, threadsFetched: 0, postsWithImages: 0, newImages: 0, alreadyFiltered: 0, queued: 0, reviewed: 0, flagged: 0 };
+    st.runs++;
+
+    // Slow boards: if the last few polls found almost nothing new, only poll once a day.
+    const recent = st.recentNew || [];
+    const quiet = recent.length >= CONFIG.quietPolls && recent.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold);
+    if (quiet && st.lastPolled && NOW - st.lastPolled < CONFIG.quietIntervalHours * 3600e3) {
+        log(`/${board}/: quiet board, skipped until ${CONFIG.quietIntervalHours}h after its last poll`);
+        return;
+    }
+    st.lastPolled = NOW;
+    const queuedBefore = st.queued;
+
+    // The catalog lists every live thread with its image count, in one request. Threads whose
+    // image count hasn't gone up since last time (text-only replies) are not re-read.
+    const list = await getJson(`${API}/${board}/catalog.json`, bs.lastModified);
+    if (list.notModified) { log(`/${board}/: nothing changed since last run`); (st.recentNew = recent).push(0); st.recentNew = st.recentNew.slice(-10); return; }
+    bs.lastModified = list.lastModified;
+
+    const live = {};
+    for (const page of list.json) for (const t of page.threads) live[t.no] = { images: t.images || 0, opImage: !!t.tim };
+    const changed = Object.keys(live).filter(no => {
+        const prev = bs.threads[no];
+        return !prev || typeof prev !== 'object' || live[no].images > prev.images;
+    });
+    st.threadsSkippedNoNewImages = (st.threadsSkippedNoNewImages || 0) + Object.keys(live).length - changed.length;
+    log(`/${board}/: ${Object.keys(live).length} threads, ${changed.length} with new images`);
+
+    const counts = new Map(); // md5 -> {count, first post}
+    for (const no of changed) {
+        let res;
+        try { res = await getJson(`${API}/${board}/thread/${no}.json`); }
+        catch (e) { log(`  thread ${no}: ${e.message}`); continue; }
+        if (res.gone) continue;
+        st.threadsFetched++;
+        bs.threads[no] = { images: live[no].images };
+        for (const p of res.json.posts) {
+            if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) continue;
+            st.postsWithImages++;
+            const isOp = p.resto === 0;
+            const c = counts.get(p.md5);
+            if (c) { c.count++; if (isOp) c.op = true; }
+            else counts.set(p.md5, { md5: p.md5, board, tim: p.tim, ext: p.ext, thread: Number(no), post: p.no, count: 1, op: isOp });
+        }
+    }
+    // Forget threads that have fallen off the board.
+    for (const no of Object.keys(bs.threads)) if (!(no in live)) delete bs.threads[no];
+
+    const queued = new Map(queue.map(q => [q.md5, q]));
+    for (const item of counts.values()) {
+        if (seen[item.md5]) continue;
+        const q = queued.get(item.md5);
+        if (q) { q.count += item.count; if (item.op) q.op = true; continue; }
+        queue.push({ ...item, t: NOW });
+        st.queued++;
+    }
+    (st.recentNew = recent).push(st.queued - queuedBefore);
+    st.recentNew = st.recentNew.slice(-10);
+}
+
+/* ------------------------------------------------------------------ 2. hash, filter, build sheets */
+
+const PAGE_CODE = `
+window.hashAndPreview = async function (dataUrl, previewSize) {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    // Identical to the userscript: 16x16 drawImage, gray = round((r+g+b)/3), bit = gray > mean.
+    const size = 16;
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    const grays = [];
+    for (let i = 0; i < data.length; i += 4) grays.push(Math.round((data[i] + data[i + 1] + data[i + 2]) / 3));
+    const avg = grays.reduce((a, b) => a + b, 0) / grays.length;
+    const bits = grays.map(v => v > avg ? '1' : '0').join('');
+    let hash = '';
+    for (let i = 0; i < bits.length; i += 4) hash += parseInt(bits.substr(i, 4), 2).toString(16);
+
+    // Small preview for the import screen.
+    const p = document.createElement('canvas');
+    const s = Math.min(previewSize / img.naturalWidth, previewSize / img.naturalHeight, 1);
+    p.width = Math.max(1, Math.round(img.naturalWidth * s));
+    p.height = Math.max(1, Math.round(img.naturalHeight * s));
+    p.getContext('2d').drawImage(img, 0, 0, p.width, p.height);
+    return { hash, preview: p.toDataURL('image/jpeg', 0.7) };
+};
+
+window.drawSheet = async function (tiles, opts) {
+    const { cols, rows, tile, label } = opts;
+    const c = document.createElement('canvas');
+    c.width = cols * tile;
+    c.height = rows * (tile + label);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#1b1b1b';
+    ctx.fillRect(0, 0, c.width, c.height);
+    for (let i = 0; i < tiles.length; i++) {
+        const x = (i % cols) * tile, y = Math.floor(i / cols) * (tile + label);
+        const img = new Image();
+        img.src = tiles[i].dataUrl;
+        await img.decode();
+        const s = Math.min((tile - 4) / img.naturalWidth, (tile - 4) / img.naturalHeight);
+        const w = img.naturalWidth * s, h = img.naturalHeight * s;
+        ctx.drawImage(img, x + (tile - w) / 2, y + label + (tile - h) / 2, w, h);
+        ctx.fillStyle = '#ffd400';
+        ctx.fillRect(x, y, tile, label);
+        ctx.fillStyle = '#000';
+        ctx.font = 'bold ' + (label - 4) + 'px sans-serif';
+        ctx.textBaseline = 'top';
+        ctx.fillText(String(tiles[i].n), x + 4, y + 2);
+        ctx.strokeStyle = '#444';
+        ctx.strokeRect(x + 0.5, y + 0.5, tile - 1, tile + label - 1);
+    }
+    return c.toDataURL('image/jpeg', 0.82);
+};
+`;
+
+async function buildBatch(page) {
+    // Catalog images on priority boards always go first and are never held back by the cap;
+    // everything else is most-reposted first, up to the cap.
+    const priority = new Set(CONFIG.priorityBoards || []);
+    const isCatalog = q => q.op && priority.has(q.board);
+    queue.sort((a, b) => isCatalog(b) - isCatalog(a) || b.count - a.count || a.t - b.t);
+    const items = [];
+    const cap = CONFIG.maxReviewPerRun;
+    let capped = 0;     // reviewable images counted against the cap
+    const remaining = [];
+    let skippedKnown = 0, skippedRejected = 0, skippedCleared = 0, failed = 0, deadSkipped = 0;
+
+    // A thread that has fallen off the board takes its thumbnails with it (usually within hours on
+    // fast boards). Once one of its thumbnails 404s, the rest of that thread's queue is dropped
+    // without requesting them. Threads still live are never written off this way, since a single
+    // 404 there is just one deleted post.
+    const isLive = q => !!threadsState[q.board]?.threads?.[q.thread];
+    const deadThreads = new Set();
+    const threadKey = q => `${q.board}/${q.thread}`;
+
+    async function fetchAndHash(q) {
+        if (deadThreads.has(threadKey(q))) return { dead: true };
+        let bytes;
+        try { bytes = await getImage(`${IMG}/${q.board}/${q.tim}s.jpg`); }
+        catch (e) { if (e.status === 404 && !isLive(q)) deadThreads.add(threadKey(q)); return { failed: true }; }
+        const dataUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
+        try { return { dataUrl, res: await page.evaluate(([u, s]) => window.hashAndPreview(u, s), [dataUrl, CONFIG.previewSize]) }; }
+        catch (e) { return { failed: true }; }
+    }
+    async function pool(list, fn, n) {
+        const out = new Array(list.length);
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => {
+            while (next < list.length) { const i = next++; out[i] = await fn(list[i]); }
+        }));
+        return out;
+    }
+
+    // Work through the queue in order, a chunk at a time: fetch and hash a chunk in parallel, then
+    // apply the filters and the cap in queue order, exactly as one-at-a-time processing would.
+    const CHUNK = IMG_CONCURRENCY * 8;
+    let pos = 0;
+    while (pos < queue.length) {
+        const chunk = [];
+        while (pos < queue.length && chunk.length < CHUNK) {
+            const q = queue[pos++];
+            if (!isCatalog(q) && capped >= cap) { remaining.push(q); continue; }
+            if (deadThreads.has(threadKey(q))) { seen[q.md5] = NOW; deadSkipped++; continue; }
+            chunk.push(q);
+        }
+        const results = await pool(chunk, fetchAndHash, IMG_CONCURRENCY);
+        for (let k = 0; k < chunk.length; k++) {
+            const q = chunk[k], r = results[k];
+            if (!isCatalog(q) && capped >= cap && !r.failed && !r.dead) { remaining.push(q); continue; }
+            seen[q.md5] = NOW;
+            if (r.dead) { deadSkipped++; continue; }
+            if (r.failed) { failed++; continue; }
+            const st = stats[q.board];
+            const w = hexToWords(r.res.hash);
+            if (matchesKnown(w)) { skippedKnown++; if (st) st.alreadyFiltered++; continue; }
+            if (matchesRejected(w)) { skippedRejected++; if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
+            if (matchesCleared(w)) { skippedCleared++; if (st) st.previouslyCleared = (st.previouslyCleared || 0) + 1; continue; }
+            if (st) st.newImages++;
+            if (!isCatalog(q)) capped++;
+            items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl });
+        }
+    }
+    queue = remaining;
+    Object.assign(metrics, { failed, deadSkipped, deadThreads: deadThreads.size });
+
+    // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
+    const reps = [];
+    for (const it of items) {
+        const w = hexToWords(it.hash);
+        const wf = flipWords(w);
+        const rep = reps.find(r => distance(w, r.w, CONFIG.hammingDistance) <= CONFIG.hammingDistance
+            || distance(wf, r.w, CONFIG.hammingDistance) <= CONFIG.hammingDistance);
+        if (rep) { rep.item.count += it.count; rep.item.alsoMd5.push(it.md5); }
+        else reps.push({ w, item: { ...it, alsoMd5: [] } });
+    }
+    const chosen = reps.map(r => r.item);
+    log(`batch: ${chosen.length} to review (${items.length - chosen.length} near-duplicates merged), ${skippedKnown} already filtered, ${skippedRejected} near-copies of rejected images, ${skippedCleared} near-copies of images already passed over, ${failed} failed, ${deadSkipped} skipped from ${deadThreads.size} dead threads, ${queue.length} still queued`);
+    if (!chosen.length) return null;
+
+    const id = new Date(NOW).toISOString().slice(0, 19).replace(/[-:T]/g, '').replace(/^(\d{8})/, '$1-');
+    const dir = path.join(DATA_DIR, 'batches', id);
+    fs.mkdirSync(dir, { recursive: true });
+    const thumbsDir = process.env.THUMBS_DIR ? path.join(path.resolve(process.env.THUMBS_DIR), id) : null;
+    if (thumbsDir) {
+        fs.mkdirSync(thumbsDir, { recursive: true });
+        chosen.forEach((it, i) => fs.writeFileSync(path.join(thumbsDir, `${i + 1}.jpg`), Buffer.from(it.dataUrl.split(',')[1], 'base64')));
+    }
+    const perSheet = CONFIG.cols * CONFIG.rows;
+    const sheets = [];
+    // With THUMBS_DIR set, model/score.py redraws the sheets after sorting, so drawing them here
+    // would be thrown away.
+    for (let s = 0; !thumbsDir && s * perSheet < chosen.length; s++) {
+        const slice = chosen.slice(s * perSheet, (s + 1) * perSheet).map((it, i) => ({ n: s * perSheet + i + 1, dataUrl: it.dataUrl }));
+        const jpg = await page.evaluate(([t, o]) => window.drawSheet(t, o), [slice, { cols: CONFIG.cols, rows: CONFIG.rows, tile: CONFIG.tile, label: CONFIG.label }]);
+        const name = `sheet-${String(s + 1).padStart(2, '0')}.jpg.enc`;
+        fs.writeFileSync(path.join(dir, name), encryptBuf(Buffer.from(jpg.split(',')[1], 'base64')));
+        sheets.push(name);
+    }
+    writeJson(path.join(dir, 'manifest.json'), {
+        batch: id,
+        created: new Date(NOW).toISOString(),
+        sheets,
+        items: chosen.map((it, i) => ({
+            n: i + 1, hash: it.hash, md5: it.md5, alsoMd5: it.alsoMd5, board: it.board, tim: it.tim, ext: it.ext,
+            thread: it.thread, post: it.post, count: it.count, catalog: isCatalog(it), preview: encryptStr(it.preview),
+        })),
+    });
+    return { id, count: chosen.length, sheets: sheets.length };
+}
+
+/* ------------------------------------------------------------------ 3. housekeeping */
+
+function applyReviews() {
+    // Batches with a review on main are done: drop their sheets and fold the results into stats.
+    const reviewsDir = path.join(ROOT, 'reviews');
+    const done = new Set(fs.existsSync(reviewsDir) ? fs.readdirSync(reviewsDir).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : []);
+    const batchesDir = path.join(DATA_DIR, 'batches');
+    if (!fs.existsSync(batchesDir)) return;
+    for (const id of fs.readdirSync(batchesDir)) {
+        if (!done.has(id)) continue;
+        const review = readJson(path.join(reviewsDir, id + '.json'), null);
+        const manifest = readJson(path.join(batchesDir, id, 'manifest.json'), null);
+        if (review && manifest) {
+            const flagged = new Set(review.flagged || []);
+            const unsure = new Set(review.unsure || []);
+            for (const it of manifest.items) {
+                const st = stats[it.board] ||= {};
+                st.reviewed = (st.reviewed || 0) + 1;
+                if (flagged.has(it.n)) st.flagged = (st.flagged || 0) + 1;
+                else if (!unsure.has(it.n) && isInformative(it.hash)) cleared[it.hash] = NOW;
+            }
+        }
+        fs.rmSync(path.join(batchesDir, id), { recursive: true, force: true });
+        log(`batch ${id}: reviewed, sheets removed`);
+    }
+}
+
+function pruneSeen() {
+    const cutoff = NOW - CONFIG.seenRetentionDays * 86400e3;
+    for (const [k, t] of Object.entries(seen)) if (t < cutoff) delete seen[k];
+    for (const [k, t] of Object.entries(cleared)) if (t < cutoff) delete cleared[k];
+    const qCutoff = NOW - CONFIG.queueRetentionDays * 86400e3;
+    queue = queue.filter(q => q.t >= qCutoff);
+}
+
+/* ------------------------------------------------------------------ main */
+
+async function main() {
+    encryptStr('check'); // fail now, not after an hour of work, if FILTER_KEY is missing
+    log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length}; boards: ${CONFIG.boards.join(', ')}`);
+    stats._reviewAccuracy = { accepted: decisions.accepted.length, rejected: decisions.rejected.length };
+    applyReviews();
+    let t0 = Date.now();
+    for (const b of CONFIG.boards) {
+        try { await scanBoard(b); } catch (e) { log(`/${b}/ failed: ${e.message}`); metrics.errors = (metrics.errors || []).concat(`/${b}/: ${e.message}`); }
+    }
+    phase('scanBoards', t0);
+    t0 = Date.now();
+
+    // Firefox is what the userscript's hashes must match; the others are only for local testing.
+    const browser = BROWSER === 'chrome' ? await chromium.launch({ channel: 'chrome' })
+        : BROWSER === 'chromium' ? await chromium.launch()
+        : await firefox.launch();
+    let batch = null;
+    try {
+        const page = await browser.newPage();
+        await page.setContent('<!doctype html><title>4filter</title>');
+        await page.addScriptTag({ content: PAGE_CODE });
+        phase('launchBrowser', t0);
+        t0 = Date.now();
+        batch = await buildBatch(page);
+        phase('hashAndSheets', t0);
+    } finally {
+        await browser.close();
+    }
+
+    pruneSeen();
+    writeJson(statePath('threads.json'), threadsState);
+    writeJson(statePath('seen.json'), seen);
+    writeJson(statePath('cleared.json'), cleared);
+    writeJson(statePath('queue.json'), queue);
+    const jobStart = Number(process.env.JOB_START || 0) * 1000;
+    stats._boards = Object.fromEntries(CONFIG.boards.map(b => {
+        const st = stats[b] || {};
+        return [b, {
+            newImagesLastPolls: st.recentNew || [],
+            reviewed: st.reviewed || 0, flagged: st.flagged || 0,
+            hitRate: st.reviewed ? Math.round(1000 * (st.flagged || 0) / st.reviewed) / 10 + '%' : null,
+            alreadyFiltered: st.alreadyFiltered || 0,
+            quiet: !!(st.recentNew && st.recentNew.length >= CONFIG.quietPolls && st.recentNew.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold)),
+        }];
+    }));
+    stats._lastRun = {
+        at: new Date(NOW).toISOString(), batch, queued: queue.length, seen: Object.keys(seen).length,
+        collectorSeconds: Math.round((Date.now() - NOW) / 1000),
+        jobSecondsSoFar: jobStart ? Math.round((Date.now() - jobStart) / 1000) : null,
+        ...metrics,
+    };
+    (stats._history ||= []).push(stats._lastRun);
+    stats._history = stats._history.slice(-60);
+    writeJson(statePath('stats.json'), stats);
+    log(batch ? `wrote batch ${batch.id}: ${batch.count} images on ${batch.sheets} sheet(s)` : 'no new batch');
+}
+
+main().catch(e => { console.error(e); process.exit(1); });

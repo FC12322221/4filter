@@ -1,0 +1,11 @@
+{
+  "name": "4filter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "collect": "node collect.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

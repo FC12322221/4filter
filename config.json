@@ -1,0 +1,39 @@
+{
+  "boards": [
+    "biz",
+    "pol",
+    "bant",
+    "fit",
+    "sci",
+    "tv",
+    "r9k",
+    "int",
+    "g",
+    "k",
+    "his"
+  ],
+  "hammingDistance": 15,
+  "clearedDistance": 10,
+  "matchMirrored": true,
+  "maxReviewPerRun": 4000,
+  "priorityBoards": [
+    "biz"
+  ],
+  "cols": 8,
+  "rows": 8,
+  "tile": 128,
+  "label": 18,
+  "previewSize": 96,
+  "seenRetentionDays": 60,
+  "queueRetentionDays": 7,
+  "userAgent": "4filter/0.1 (personal image-filter list; polls read-only API at 1 req/s)",
+  "quietPolls": 3,
+  "quietThreshold": 5,
+  "quietIntervalHours": 24,
+  "catchRate": 0.98,
+  "auditRate": 0.05,
+  "minTrainingPositives": 50,
+  "minTrainingNegatives": 200,
+  "bootstrapUntilPositives": 300,
+  "maxTrainingNegatives": 10000
+}

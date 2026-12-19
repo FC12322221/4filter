@@ -1,0 +1,20 @@
+name: guard
+
+# The repository is public: images may only be stored encrypted. This fails loudly (and GitHub
+# emails the owner) if a push to main ever contains a plain image or an unencrypted preview.
+on:
+  push:
+    branches: [main]
+
+jobs:
+  no-plain-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node check_no_images.mjs candidates feedback reviews data lookup

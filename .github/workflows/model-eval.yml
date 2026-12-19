@@ -1,0 +1,57 @@
+name: model-eval
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['model/**', '.github/workflows/model-eval.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: model-eval
+  cancel-in-progress: true
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Get labelled images (training branch)
+        run: |
+          git fetch --depth=1 origin training
+          git worktree add training-branch FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install
+        run: pip install --quiet onnxruntime pillow numpy scikit-learn cryptography
+
+      - name: Cache model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/4filter
+          key: mobileclip-s0-vision-v1
+
+      - name: Evaluate
+        env:
+          FILTER_KEY: ${{ secrets.FILTER_KEY }}
+        run: python model/evaluate.py training-branch/bootstrap.jsonl report.json
+
+      - name: Publish report (eval branch, overwritten each run)
+        run: |
+          mkdir -p out && cp report.json out/
+          cd out
+          git init -q -b eval
+          git config user.name "4filter-bot"
+          git config user.email "4filter-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "model eval $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" eval:eval
