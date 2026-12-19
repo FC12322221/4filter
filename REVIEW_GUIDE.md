@@ -79,6 +79,8 @@ Use "not sure" for genuine edge cases only.
   Stonetoss/editorial style (Hitler/Jew/Holden Bloodfeast caricatures, MAGA-hat comics), realistic sketch faces with
   glasses or beards, and comic strips with no actual wojak in them. On sheets past the main cluster, only flag a
   line drawing if its face is recognisably the wojak/soyjak/NPC/chad template.
+- (12-19 day) Owner rejected green goblins/orcs and a green alien man (not Pepe's face), loose green frog doodles,
+  rage-comic faces and a glasses sketch: green skin is never enough; the face must be Pepe's own.
 
 ## Owner feedback
 
