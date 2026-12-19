@@ -97,15 +97,17 @@ function distance(a, b, limit = 999) {
     return d;
 }
 const knownWords = knownHashes.map(hexToWords);
-function matchesList(w, list) {
+function matchesList(w, list, limit = CONFIG.hammingDistance) {
     const wf = CONFIG.matchMirrored ? flipWords(w) : null;
     for (const k of list) {
-        if (distance(w, k, CONFIG.hammingDistance) <= CONFIG.hammingDistance) return true;
-        if (wf && distance(wf, k, CONFIG.hammingDistance) <= CONFIG.hammingDistance) return true;
+        if (distance(w, k, limit) <= limit) return true;
+        if (wf && distance(wf, k, limit) <= limit) return true;
     }
     return false;
 }
-const matchesKnown = w => matchesList(w, knownWords);
+// "Already filtered" uses the userscript's own distance (knownDistance): anything within it is hidden
+// in the browser already, so reviewing it would be wasted work.
+const matchesKnown = w => matchesList(w, knownWords, CONFIG.knownDistance ?? CONFIG.hammingDistance);
 const matchesRejected = w => matchesList(w, rejectedWords);
 
 // Images already reviewed and passed over. Near-blank hashes (mostly white or mostly dark images,
