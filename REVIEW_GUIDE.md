@@ -4,8 +4,8 @@ How to judge contact sheets for this list. Read this, then the latest `feedback/
 
 ## Goal
 
-Flag every image in the **pepe or wojak family**, all variants. The owner wants all of them gone. A pick is
-only useful if it's an image people will repost; near-copies are caught automatically from the hash.
+Flag every image in the **pepe or wojak family**, all variants. The owner wants all of them gone. Near-copies of a
+flagged image are caught automatically from its hash, so each distinct image only needs flagging once.
 
 What the owner is filtering is **templates**: the same pepe/wojak faces recoloured, re-posed, edited or
 imitated over and over as stock reactions. The test for any tile is "is this built from, or deliberately
@@ -38,9 +38,9 @@ pepe/wojak criteria. Don't stop or skip a batch over a tile.
 
 ## Sheet order
 
-A model scores every image first. Sheets are sorted most-likely first, so pepes and wojaks cluster on
-the early sheets; later sheets are mostly non-matches. Judge every tile anyway: a few low-scoring
-images are kept on purpose as a check on the model, and your judgement on them is what retrains it.
+A model scores every image first and sheets are sorted by its score, highest first. Use the same
+criteria on every sheet and every tile: a tile's position says nothing about what it shows, and the
+low-scoring images kept as checks on the model are exactly where its misses turn up.
 
 ## Not sure
 
@@ -63,11 +63,11 @@ Use "not sure" for genuine edge cases only.
   drawn as wojaks, the "this fucking sucks actually" doodle (twice, as unsure), and text-heavy image collages.
 - (12-16) Owner rejected off-model frogs/green figures that lack Pepe's actual face (purple tinfoil-hat frog, frog lying
   in a sunflower painting, green-headed man in a suit, frogs in a bowl, a Santa-hat frog), a brown bear and a blue-haired
-  muscular face marked unsure, and a red close-up cartoon face. Only flag frogs drawn with Pepe's own eyes and lips.
+  muscular face marked unsure, and a red close-up cartoon face: frogs and green figures that weren't drawn as Pepe or
+  imitating him.
 - (12-17) Owner rejected the plain white blob-body MS-Paint figure with a deadpan face (twice), shaded/realistic or
   anime-style crying faces, political webcomics and rage-comic panels not drawn as wojaks, a brown off-model pepe blob,
-  a pony character, and frogs/creatures without Pepe's own face. Only flag faces clearly drawn in classic
-  wojak or Pepe style (however small they are in the image).
+  a pony character, and frogs/creatures not drawn as Pepe: none of them imitating the template.
 - (12-18) Owner rejected the white blob-body figure again (twice), a game-dialog screenshot whose blurry green portrait
   isn't Pepe, and a Stonetoss comic: its last-panel figure is a hunchbacked man in a green shirt, not a frog. Look
   closely at small green figures before flagging; size is never the reason to skip (see "Size doesn't matter").
@@ -75,18 +75,19 @@ Use "not sure" for genuine edge cases only.
   fedora wojak at the top of a text meme, Bobo edits in military uniforms in a political image, and a brown
   apu edit in a green shirt. Leave Spurdo out: it's usually drawn fresh and doesn't bother the owner.
 - (12-19) Owner rejected cartoon portraits with glasses/beards that only resemble wojaks (a bald man with glasses,
-  a bearded man with glasses), a watermelon caricature, a crying dark-skinned face in a text comic, a green Hulk-like
-  figure, a pink blob with green eyes and a red frog-faced devil (all three as unsure). Glasses + beard + flat
-  colours is not enough: the face must be the wojak/soyjak template itself (its eyes, nose, mouth and head shape).
+  a bearded man with glasses), a caricature, a crying face in a text comic drawn in its own style, a green Hulk-like
+  figure, a pink blob with green eyes and a red frog-faced devil (all three as unsure). Glasses, a beard or flat
+  colours don't make a wojak; what counts is whether the drawing is built from or imitating the template.
 
-- (12-19 night) Across ~1,600 picks the owner rejected ~40, nearly all the same kind: generic line-drawn figures that
-  sit near wojaks on the later sheets but aren't the template: rage-comic faces (laughing-at-computer, "wheeze"),
-  stick/MS-Paint figures ("say I am alive", "societal collapse" heads), political cartoons and caricatures in a
-  Stonetoss/editorial style (Hitler/Jew/Holden Bloodfeast caricatures, MAGA-hat comics), realistic sketch faces with
-  glasses or beards, and comic strips with no actual wojak in them. On sheets past the main cluster, only flag a
-  line drawing if its face is recognisably the wojak/soyjak/NPC/chad template.
+- (12-19 night) Across ~1,600 picks the owner rejected ~40, nearly all the same kind: line-drawn figures that look
+  a bit like wojaks but aren't built from or imitating the template: rage-comic faces (laughing-at-computer,
+  "wheeze"), stick/MS-Paint figures ("say I am alive", "societal collapse" heads), editorial-style cartoons and
+  caricatures drawn in their artist's own style, realistic sketch faces with glasses or beards, and comic strips
+  with no wojak drawn in them. The subject or topic of an image never decides it either way; only whether the
+  template is there.
 - (12-19 day) Owner rejected green goblins/orcs and a green alien man (not Pepe's face), loose green frog doodles,
-  rage-comic faces and a glasses sketch: green skin is never enough; the face must be Pepe's own.
+  rage-comic faces and a glasses sketch: green skin alone doesn't make a Pepe; the drawing has to be Pepe or
+  imitating him.
 
 ## Owner feedback
 
