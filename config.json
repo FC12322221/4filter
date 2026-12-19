@@ -15,7 +15,7 @@
   "hammingDistance": 15,
   "clearedDistance": 10,
   "matchMirrored": true,
-  "maxReviewPerRun": 4000,
+  "maxReviewPerRun": 3000,
   "priorityBoards": [
     "biz"
   ],
@@ -35,5 +35,12 @@
   "minTrainingPositives": 50,
   "minTrainingNegatives": 200,
   "bootstrapUntilPositives": 300,
-  "maxTrainingNegatives": 10000
+  "maxTrainingNegatives": 10000,
+  "embeddingModel": "mobileclip_s0",
+  "shadowModels": [
+    "mobileclip_s2",
+    "mobileclip_b",
+    "clip_b16",
+    "siglip_b16"
+  ]
 }

@@ -15,6 +15,7 @@ import json
 import os
 import random
 import sys
+import time
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -96,12 +97,19 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
     if not todo:
         print('score: nothing to score')
         return
-    session = load_model()
+    cfg = load_config(root)
+    session = load_model(cfg.get('embeddingModel', 'mobileclip_s0'))
+    shadows = []
+    for name in cfg.get('shadowModels', []):
+        try:
+            shadows.append(load_model(name) if not os.environ.get('FAKE_MODEL') else ('fake-' + name))
+        except Exception as e:  # a shadow model is optional: never let it stop scoring
+            print(f'score: shadow model {name} unavailable: {e}')
     for bid in todo:
-        score_batch(root, data_dir, thumbs_dir, training_branch, bid, session)
+        score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shadows)
 
 
-def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session):
+def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shadows=()):
     cfg = load_config(root)
     stats_path = os.path.join(data_dir, 'state', 'stats.json')
     stats = read_json(stats_path, {})
@@ -119,18 +127,35 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session):
         thumbs[it['n']] = Image.open(p) if os.path.exists(p) else \
             Image.open(io.BytesIO(base64.b64decode(decrypt_str(it['preview']).split(',', 1)[1])))
 
-    E = embed(session, [thumbs[it['n']] for it in items])
+    imgs = [thumbs[it['n']] for it in items]
+    timing = stats.setdefault('_modelTiming', {})
+    t = time.time()
+    E = embed(session, imgs)
+    timing[cfg.get('embeddingModel', 'mobileclip_s0')] = round(1000 * (time.time() - t) / max(1, len(imgs)), 1)
     for it, v in zip(items, E):
         it['emb'], it['embScale'] = quantize(v)
+    # Shadow models: stored with the labels for model/evaluate.py, not used for sorting.
+    for m in shadows:
+        name = m if isinstance(m, str) else m.name
+        try:
+            t = time.time()
+            Es = embed(None if isinstance(m, str) else m, imgs)
+            timing[name] = round(1000 * (time.time() - t) / max(1, len(imgs)), 1)
+        except Exception as e:
+            print(f'score: shadow model {name} failed: {e}')
+            continue
+        for it, v in zip(items, Es):
+            it.setdefault('embx', {})[name] = list(quantize(v))
 
-    X, y = load_training(root, data_dir)
+    X, y = load_training(root, data_dir, cfg.get('embeddingModel', 'mobileclip_s0'))
     real_pos = int(y.sum())
     if real_pos < cfg.get('bootstrapUntilPositives', 300):
         bx, by = bootstrap_set(data_dir, training_branch, session)
         if len(by):
             X, y = np.concatenate([X, bx]), np.concatenate([y, by])
 
-    info = {'trainingPositives': int(y.sum()), 'trainingNegatives': int((y == 0).sum()),
+    info = {'embeddingModel': cfg.get('embeddingModel', 'mobileclip_s0'),
+            'trainingPositives': int(y.sum()), 'trainingNegatives': int((y == 0).sum()),
             'realPositives': real_pos, 'images': len(items)}
     keep = items
     if y.sum() >= cfg.get('minTrainingPositives', 50) and (y == 0).sum() >= cfg.get('minTrainingNegatives', 200):

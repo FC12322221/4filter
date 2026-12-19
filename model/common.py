@@ -49,7 +49,15 @@ def training_path(data_dir):
     return os.path.join(data_dir, 'state', 'training.jsonl')
 
 
-def load_training(root, data_dir):
+def row_vector(r, model):
+    """A training row's embedding from the given model, or None if that model wasn't run on it."""
+    if r.get('m', 'mobileclip_s0') == model:
+        return dequantize(r['q'], r['s'])
+    x = (r.get('x') or {}).get(model)
+    return dequantize(*x) if x else None
+
+
+def load_training(root, data_dir, model='mobileclip_s0'):
     """Rows from reviewed batches, with the owner's decisions overriding the reviewer's."""
     overrides = feedback_labels(root)
     X, y = [], []
@@ -58,9 +66,10 @@ def load_training(root, data_dir):
         for line in open(path):
             r = json.loads(line)
             label = overrides.get(r['id'], r['label'])
-            if label is None:
+            v = row_vector(r, model) if label is not None else None
+            if v is None:
                 continue
-            X.append(dequantize(r['q'], r['s']))
+            X.append(v)
             y.append(int(label))
     if not X:
         return np.zeros((0, 512), np.float32), np.zeros(0, int)

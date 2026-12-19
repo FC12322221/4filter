@@ -28,7 +28,11 @@ def main(root, data_dir):
             if 'emb' not in it:
                 continue
             label = 1 if it['n'] in flagged else (None if it['n'] in unsure else 0)
-            rows.append({'id': f"{bid}-{it['n']}", 'q': it['emb'], 's': it['embScale'], 'label': label})
+            row = {'id': f"{bid}-{it['n']}", 'q': it['emb'], 's': it['embScale'], 'label': label,
+                   'm': (manifest.get('model') or {}).get('embeddingModel', 'mobileclip_s0')}
+            if it.get('embx'):
+                row['x'] = it['embx']  # shadow models' embeddings, for model/evaluate.py
+            rows.append(row)
         learned.add(bid)
 
     path = training_path(data_dir)

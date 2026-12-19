@@ -2,6 +2,8 @@ name: model-eval
 
 on:
   workflow_dispatch: {}
+  schedule:
+    - cron: '41 9 * * *'     # daily: compare the image models on the labels gathered so far
   push:
     branches: [main]
     paths: ['model/**', '.github/workflows/model-eval.yml']
@@ -16,34 +18,26 @@ concurrency:
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Get labelled images (training branch)
+      - name: Get labels and embeddings (data branch)
         run: |
-          git fetch --depth=1 origin training
-          git worktree add training-branch FETCH_HEAD
+          git fetch --depth=1 origin data
+          git worktree add data-branch FETCH_HEAD
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install
-        run: pip install --quiet onnxruntime pillow numpy scikit-learn cryptography
-
-      - name: Cache model
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/4filter
-          key: mobileclip-s0-vision-v1
+        run: pip install --quiet numpy scikit-learn
 
       - name: Evaluate
-        env:
-          FILTER_KEY: ${{ secrets.FILTER_KEY }}
-        run: python model/evaluate.py training-branch/bootstrap.jsonl report.json
+        run: python model/evaluate.py . data-branch report.json
 
       - name: Publish report (eval branch, overwritten each run)
         run: |
