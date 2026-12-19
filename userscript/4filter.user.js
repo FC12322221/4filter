@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.1.2
+// @version      2.1.3
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -106,6 +106,7 @@ function hashCacheSet(key, hash) {
 rebuildHashBinaries();
 
 let newFilterQueue = [];
+let pendingBadge = null;
 let parseTimeout = null;
 
 function main() {
@@ -191,7 +192,10 @@ function main() {
         #fourfilter-new-filter-panel .item button { margin-top: 4px; margin-right: 4px; }
     `);
 
-    window.addEventListener("load", function () {
+    // The userscript manager may inject this after the page's load event has already fired (common on
+    // the catalog, which loads fast from cache); waiting for "load" then meant nothing ever attached.
+    const onReady = fn => document.readyState === "complete" ? fn() : window.addEventListener("load", fn, { once: true });
+    onReady(function () {
         let settingsDialog = document.createElement("dialog");
         settingsDialog.id = "fourfilter-settings-dialog";
         settingsDialog.innerHTML = `
@@ -295,14 +299,24 @@ function main() {
             btn.innerText = "4filter";
             btn.id = "fourfilter-settings-btn";
             btn.classList.add("shortcut", "brackets-wrap");
-            document.querySelector("span#shortcut-settings")?.insertAdjacentElement("afterend", btn);
+            btn.addEventListener("click", () => document.querySelector("#fourfilter-settings-dialog")?.showModal());
+            // 4chan X's header can appear after this runs (often on the catalog): keep trying for 15 s.
+            const place = () => {
+                const anchor = document.querySelector("span#shortcut-settings");
+                if (!anchor) return false;
+                anchor.insertAdjacentElement("afterend", btn);
+                const badge = document.querySelector("#fourfilter-review-btn") || pendingBadge;
+                if (badge) { btn.insertAdjacentElement("afterend", badge); updateReviewBadge(); }
+                return true;
+            };
+            if (!place()) { let tries = 0; const t = setInterval(() => { if (place() || ++tries > 60) clearInterval(t); }, 250); }
         } else {
             let anchor = document.querySelector("div.navLinks.desktop") || document.querySelector("div#ctrl-top") || document.querySelector("span.navLinks");
             if (anchor) anchor.insertAdjacentHTML("beforeend", ` [ <a id="fourfilter-settings-btn" href="#">4filter</a> ]`);
+            document.querySelector("#fourfilter-settings-btn")?.addEventListener("click", () => {
+                document.querySelector("#fourfilter-settings-dialog")?.showModal();
+            });
         }
-        document.querySelector("#fourfilter-settings-btn")?.addEventListener("click", () => {
-            document.querySelector("#fourfilter-settings-dialog")?.showModal();
-        });
         buildReviewUI();
 
         let panel = document.createElement("div");
@@ -346,13 +360,12 @@ function main() {
             if (post) addHideButton(post);
         });
 
-        let observeTarget = document.querySelector("div.thread") || document.querySelector("div.board");
-        if (observeTarget) {
-            new MutationObserver(() => {
-                clearTimeout(parseTimeout);
-                parseTimeout = setTimeout(parseNewPosts, 150);
-            }).observe(observeTarget, { subtree: true, childList: true });
-        }
+        // Watch the whole page: 4chan X builds (and rebuilds, on sort or search) the catalog after load,
+        // so the thread/board container may not exist yet when this runs.
+        new MutationObserver(() => {
+            clearTimeout(parseTimeout);
+            parseTimeout = setTimeout(parseNewPosts, 150);
+        }).observe(document.body, { subtree: true, childList: true });
     });
 }
 
@@ -1207,13 +1220,12 @@ function buildReviewUI() {
     dlg.querySelector("#fourfilter-review-retry").addEventListener("click", retrySaving);
 
     const settingsBtn = document.querySelector("#fourfilter-settings-btn");
-    if (settingsBtn) {
-        const badge = document.createElement("span");
-        badge.id = "fourfilter-review-btn";
-        badge.style.display = "none";
-        badge.addEventListener("click", e => { e.preventDefault(); openReview(); });
-        settingsBtn.insertAdjacentElement("afterend", badge);
-    }
+    const badge = document.createElement("span");
+    badge.id = "fourfilter-review-btn";
+    badge.style.display = "none";
+    badge.addEventListener("click", e => { e.preventDefault(); openReview(); });
+    if (settingsBtn) settingsBtn.insertAdjacentElement("afterend", badge);
+    else pendingBadge = badge; // placed next to the settings link once 4chan X's header exists
     document.querySelector("#fourfilter-open-review")?.addEventListener("click", () => {
         document.querySelector("#fourfilter-settings-dialog")?.close();
         openReview();
