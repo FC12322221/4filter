@@ -57,5 +57,8 @@
   "classifier": "logreg",
   "negMaxScore": 0.02,
   "negRetentionDays": 60,
-  "maxNegMd5": 500000
+  "maxNegMd5": 500000,
+  "maxTrainingPositives": 20000,
+  "maxTrainingUnsure": 2000,
+  "maxShadowRows": 8000
 }

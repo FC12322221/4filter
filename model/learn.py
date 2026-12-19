@@ -39,10 +39,20 @@ def main(root, data_dir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     old = [json.loads(line) for line in open(path)] if os.path.exists(path) else []
     allrows = old + rows
-    # Keep every positive/unsure; keep only the most recent negatives so the file stays small.
-    neg_keep = cfg.get('maxTrainingNegatives', 10000)
-    negs = [r for r in allrows if r['label'] == 0]
-    drop = set(id(r) for r in negs[:-neg_keep]) if len(negs) > neg_keep else set()
+    # Keep only the most recent rows of each kind, so the file stays far below GitHub's 100 MB limit
+    # (a file over it would make the data branch push fail).
+    drop = set()
+    for label, key, default in ((0, 'maxTrainingNegatives', 10000), (1, 'maxTrainingPositives', 20000),
+                                (None, 'maxTrainingUnsure', 2000)):
+        group = [r for r in allrows if r['label'] == label]
+        keep_n = cfg.get(key, default)
+        if len(group) > keep_n:
+            drop |= set(id(r) for r in group[:-keep_n])
+    # Comparison-model embeddings (~3 KB a row) only on the most recent rows: enough to compare models.
+    kept = [r for r in allrows if id(r) not in drop]
+    shadow_keep = cfg.get('maxShadowRows', 8000)
+    for r in kept[:-shadow_keep] if len(kept) > shadow_keep else []:
+        r.pop('x', None)
     with open(path, 'w') as f:
         for r in allrows:
             if id(r) not in drop:
