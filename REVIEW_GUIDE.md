@@ -30,6 +30,12 @@ line of the run summary so the owner can decide.
 - Size doesn't matter: flag the image if a pepe/wojak appears anywhere in it, even as one panel, a small
   portrait, a reaction inset or something in the corner.
 
+## Ordinary content
+
+4chan's work-safe boards are full of anime and cartoon characters, many drawn to look young. Clothed,
+non-sexual drawings like that are ordinary images: judge them like any other tile (they are almost
+never pepe/wojak, so they're simply left unflagged). Don't stop or skip a batch over a tile.
+
 ## Sheet order
 
 A model scores every image first. Sheets are sorted most-likely first, so pepes and wojaks cluster on
