@@ -165,6 +165,26 @@ async function getImage(url) {
 
 /* ------------------------------------------------------------------ 1. find new images */
 
+// Established boards are CONFIG.boards. With CONFIG.trialAllWorksafe, every other work-safe board
+// (4chan's boards.json, ws_board 1) is a trial board, unless it's in CONFIG.excludeBoards. Trial boards
+// send at most CONFIG.trialCapPerRun images per run to review: enough to measure a hit rate.
+// Adult boards are never added automatically.
+let BOARDS = [...CONFIG.boards];
+const TRIAL = new Set();
+async function loadBoards() {
+    if (!CONFIG.trialAllWorksafe) return;
+    try {
+        const r = await getJson(`${API}/boards.json`);
+        const exclude = new Set([...(CONFIG.excludeBoards || []), ...CONFIG.boards]);
+        for (const b of r.json.boards) if (b.ws_board === 1 && !exclude.has(b.board)) TRIAL.add(b.board);
+        // Least recently polled first, so a run that hits the time limit picks up where the last one stopped.
+        const polled = b => (stats[b] && stats[b].lastPolled) || 0;
+        BOARDS = [...CONFIG.boards, ...[...TRIAL].sort((a, b) => polled(a) - polled(b))];
+    } catch (e) { log(`boards.json failed (${e.message}); established boards only`); }
+}
+const scanDeadline = () => NOW + (CONFIG.scanBudgetMinutes || 30) * 60e3;
+let deadline = Infinity;
+
 async function scanBoard(board) {
     const bs = threadsState[board] ||= { lastModified: null, threads: {} };
     const st = stats[board] ||= { runs: 0, threadsFetched: 0, postsWithImages: 0, newImages: 0, alreadyFiltered: 0, queued: 0, reviewed: 0, flagged: 0 };
@@ -196,7 +216,9 @@ async function scanBoard(board) {
     log(`/${board}/: ${Object.keys(live).length} threads, ${changed.length} with new images`);
 
     const counts = new Map(); // md5 -> {count, first post}
+    let stopped = false;
     for (const no of changed) {
+        if (Date.now() > deadline) { stopped = true; break; }
         let res;
         try { res = await getJson(`${API}/${board}/thread/${no}.json`); }
         catch (e) { log(`  thread ${no}: ${e.message}`); continue; }
@@ -212,6 +234,9 @@ async function scanBoard(board) {
             else counts.set(p.md5, { md5: p.md5, board, tim: p.tim, ext: p.ext, thread: Number(no), post: p.no, count: 1, op: isOp });
         }
     }
+    // Stopped by the time limit: clear the catalog date so the next run doesn't get "not modified"
+    // and skip the threads this run didn't reach.
+    if (stopped) { bs.lastModified = null; log(`/${board}/: time limit reached mid-board`); }
     // Forget threads that have fallen off the board.
     for (const no of Object.keys(bs.threads)) if (!(no in live)) delete bs.threads[no];
 
@@ -295,6 +320,9 @@ async function buildBatch(page) {
     const items = [];
     const cap = CONFIG.maxReviewPerRun;
     let capped = 0;     // reviewable images counted against the cap
+    const trialCap = CONFIG.trialCapPerRun || 50, trialTaken = {};
+    let trialDropped = 0;
+    const trialFull = q => TRIAL.has(q.board) && (trialTaken[q.board] || 0) >= trialCap;
     const remaining = [];
     let skippedKnown = 0, skippedRejected = 0, skippedCleared = 0, failed = 0, deadSkipped = 0;
 
@@ -332,6 +360,7 @@ async function buildBatch(page) {
         const chunk = [];
         while (pos < queue.length && chunk.length < CHUNK) {
             const q = queue[pos++];
+            if (trialFull(q)) { seen[q.md5] = NOW; trialDropped++; continue; }
             if (!isCatalog(q) && capped >= cap) { remaining.push(q); continue; }
             if (deadThreads.has(threadKey(q))) { seen[q.md5] = NOW; deadSkipped++; continue; }
             chunk.push(q);
@@ -348,13 +377,15 @@ async function buildBatch(page) {
             if (matchesKnown(w)) { skippedKnown++; if (st) st.alreadyFiltered++; continue; }
             if (matchesRejected(w)) { skippedRejected++; if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
             if (matchesCleared(w)) { skippedCleared++; if (st) st.previouslyCleared = (st.previouslyCleared || 0) + 1; continue; }
+            if (trialFull(q)) { trialDropped++; continue; }
             if (st) st.newImages++;
             if (!isCatalog(q)) capped++;
+            if (TRIAL.has(q.board)) trialTaken[q.board] = (trialTaken[q.board] || 0) + 1;
             items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl });
         }
     }
     queue = remaining;
-    Object.assign(metrics, { failed, deadSkipped, deadThreads: deadThreads.size });
+    Object.assign(metrics, { failed, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
     const reps = [];
@@ -431,6 +462,12 @@ function applyReviews() {
 function pruneSeen() {
     const cutoff = NOW - CONFIG.seenRetentionDays * 86400e3;
     for (const [k, t] of Object.entries(seen)) if (t < cutoff) delete seen[k];
+    const maxSeen = CONFIG.maxSeen || 800000;
+    const keys = Object.keys(seen);
+    if (keys.length > maxSeen) {
+        keys.sort((a, b) => seen[a] - seen[b]);
+        for (const k of keys.slice(0, keys.length - maxSeen)) delete seen[k];
+    }
     for (const [k, t] of Object.entries(cleared)) if (t < cutoff) delete cleared[k];
     const qCutoff = NOW - CONFIG.queueRetentionDays * 86400e3;
     queue = queue.filter(q => q.t >= qCutoff);
@@ -440,11 +477,14 @@ function pruneSeen() {
 
 async function main() {
     encryptStr('check'); // fail now, not after an hour of work, if FILTER_KEY is missing
-    log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length}; boards: ${CONFIG.boards.join(', ')}`);
+    log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length}; established boards: ${CONFIG.boards.join(', ')}`);
     stats._reviewAccuracy = { accepted: decisions.accepted.length, rejected: decisions.rejected.length };
     applyReviews();
     let t0 = Date.now();
-    for (const b of CONFIG.boards) {
+    await loadBoards();
+    deadline = scanDeadline();
+    for (const b of BOARDS) {
+        if (Date.now() > deadline) { log(`scan time limit: /${b}/ and later boards wait for the next run`); break; }
         try { await scanBoard(b); } catch (e) { log(`/${b}/ failed: ${e.message}`); metrics.errors = (metrics.errors || []).concat(`/${b}/: ${e.message}`); }
     }
     phase('scanBoards', t0);
@@ -473,13 +513,14 @@ async function main() {
     writeJson(statePath('cleared.json'), cleared);
     writeJson(statePath('queue.json'), queue);
     const jobStart = Number(process.env.JOB_START || 0) * 1000;
-    stats._boards = Object.fromEntries(CONFIG.boards.map(b => {
+    stats._boards = Object.fromEntries(BOARDS.map(b => {
         const st = stats[b] || {};
         return [b, {
             newImagesLastPolls: st.recentNew || [],
             reviewed: st.reviewed || 0, flagged: st.flagged || 0,
             hitRate: st.reviewed ? Math.round(1000 * (st.flagged || 0) / st.reviewed) / 10 + '%' : null,
             alreadyFiltered: st.alreadyFiltered || 0,
+            ...(TRIAL.has(b) ? { trial: true } : {}),
             quiet: !!(st.recentNew && st.recentNew.length >= CONFIG.quietPolls && st.recentNew.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold)),
         }];
     }));

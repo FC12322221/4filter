@@ -24,7 +24,7 @@
   "tile": 128,
   "label": 18,
   "previewSize": 96,
-  "seenRetentionDays": 60,
+  "seenRetentionDays": 21,
   "queueRetentionDays": 7,
   "userAgent": "4filter/0.1 (personal image-filter list; polls read-only API at 1 req/s)",
   "quietPolls": 3,
@@ -42,5 +42,10 @@
     "mobileclip_b",
     "clip_b16",
     "siglip_b16"
-  ]
+  ],
+  "trialAllWorksafe": true,
+  "trialCapPerRun": 50,
+  "excludeBoards": [],
+  "scanBudgetMinutes": 30,
+  "maxSeen": 800000
 }

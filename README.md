@@ -26,7 +26,10 @@ Hashes, embeddings, board/thread numbers and review decisions are stored in the 
 
 ## Layout
 
-- `config.json`: boards, Hamming distance, images per run, model settings.
+- `config.json`: boards, Hamming distance, images per run, model settings. `boards` are the established
+  boards; with `trialAllWorksafe`, every other work-safe board is on trial (at most `trialCapPerRun`
+  images per run reach review) until it's added to `boards` or to `excludeBoards`. Adult boards are
+  never added automatically. Board scanning stops after `scanBudgetMinutes` and resumes next run.
 - `data/filters.txt`: accepted hashes. `candidates/`, `reviews/`, `feedback/`: one file per batch.
 - `data` branch (overwritten every run): collector state and unreviewed batches.
 - `training` branch: starter labels for the classifier (images encrypted).
