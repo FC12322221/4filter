@@ -54,7 +54,7 @@
     "tile": 100,
     "overlap": 0.05
   },
-  "classifier": "logreg",
+  "classifier": "svm_rbf",
   "negMaxScore": 0.02,
   "negRetentionDays": 60,
   "maxNegMd5": 500000,

@@ -89,8 +89,11 @@ def make_classifier(name='logreg'):
     if name == 'logreg_weak':
         return LogisticRegression(C=0.5, class_weight='balanced', max_iter=5000)
     if name == 'svm_rbf':
+        # Platt-scaled probabilities, built the supported way (SVC(probability=True) is deprecated).
+        from sklearn.calibration import CalibratedClassifierCV
         from sklearn.svm import SVC
-        return SVC(C=4.0, kernel='rbf', class_weight='balanced', probability=True, random_state=0)
+        return CalibratedClassifierCV(SVC(C=4.0, kernel='rbf', class_weight='balanced', random_state=0),
+                                      method='sigmoid', cv=5, ensemble=False)
     if name == 'mlp':
         from sklearn.neural_network import MLPClassifier
         return MLPClassifier(hidden_layer_sizes=(256,), alpha=1e-3, early_stopping=True, max_iter=300, random_state=0)
