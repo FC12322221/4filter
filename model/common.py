@@ -74,3 +74,27 @@ def load_training(root, data_dir, model='mobileclip_s0'):
     if not X:
         return np.zeros((0, 512), np.float32), np.zeros(0, int)
     return np.stack(X), np.array(y)
+
+
+CLASSIFIERS = ('logreg', 'logreg_strong', 'logreg_weak', 'svm_rbf', 'mlp', 'knn')
+
+
+def make_classifier(name='logreg'):
+    """A scikit-learn classifier with predict_proba, by config name (see CLASSIFIERS)."""
+    from sklearn.linear_model import LogisticRegression
+    if name == 'logreg':
+        return LogisticRegression(C=2.0, class_weight='balanced', max_iter=5000)
+    if name == 'logreg_strong':
+        return LogisticRegression(C=10.0, class_weight='balanced', max_iter=5000)
+    if name == 'logreg_weak':
+        return LogisticRegression(C=0.5, class_weight='balanced', max_iter=5000)
+    if name == 'svm_rbf':
+        from sklearn.svm import SVC
+        return SVC(C=4.0, kernel='rbf', class_weight='balanced', probability=True, random_state=0)
+    if name == 'mlp':
+        from sklearn.neural_network import MLPClassifier
+        return MLPClassifier(hidden_layer_sizes=(256,), alpha=1e-3, early_stopping=True, max_iter=300, random_state=0)
+    if name == 'knn':
+        from sklearn.neighbors import KNeighborsClassifier
+        return KNeighborsClassifier(n_neighbors=15, weights='distance', metric='cosine')
+    raise ValueError(f'unknown classifier {name}')

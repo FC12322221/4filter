@@ -86,6 +86,12 @@ Check the latest `feedback/` files for rejections, but only treat them as guidan
 has reviewed with full-size previews (batches after 2026-12-09). The first two batches were judged
 from tiny previews and their rejections are not reliable.
 
+## Sheet layouts (A/B test)
+
+Some sheets are denser (10×10 smaller tiles) than others (8×8). Judge both exactly the same way, and
+judge every tile even if it looks like one you've already seen: a few images appear on both layouts
+on purpose, to check whether the denser sheets cost accuracy (`node ab_report.mjs`).
+
 ## Viewing and recording a review
 
 The sheets are encrypted. Decrypt a batch to a folder outside the repo, then view those files:

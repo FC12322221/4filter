@@ -47,5 +47,15 @@
   "trialCapPerRun": 50,
   "excludeBoards": [],
   "scanBudgetMinutes": 30,
-  "maxSeen": 800000
+  "maxSeen": 800000,
+  "denseTest": {
+    "cols": 10,
+    "rows": 10,
+    "tile": 100,
+    "overlap": 0.05
+  },
+  "classifier": "logreg",
+  "negMaxScore": 0.02,
+  "negRetentionDays": 60,
+  "maxNegMd5": 500000
 }

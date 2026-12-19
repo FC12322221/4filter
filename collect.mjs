@@ -45,6 +45,9 @@ const seen = readJson(statePath('seen.json'), {});      // md5 -> timestamp
 let queue = readJson(statePath('queue.json'), []);       // [{md5, board, tim, thread, post, count, t}]
 const stats = readJson(statePath('stats.json'), {});
 const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: reviewed and not flagged
+// MD5s the model scored far below its cut-off (written by model/score.py). Exact reposts of these are
+// skipped without downloading, for CONFIG.negRetentionDays, so preference changes catch up after that.
+const negMd5 = readJson(statePath('negmd5.json'), {});
 
 function loadHashes(file) {
     if (!fs.existsSync(file)) return [];
@@ -53,24 +56,25 @@ function loadHashes(file) {
 // Your review decisions (feedback/<batch>.json, written by the userscript's review screen).
 function loadDecisions() {
     const accepted = [], rejected = [], pending = [];
+    const md5s = new Set(); // files already decided or awaiting a decision: exact reposts need no download
     const fbDir = path.join(ROOT, 'feedback'), cDir = path.join(ROOT, 'candidates');
     const decidedFiles = new Set(fs.existsSync(fbDir) ? fs.readdirSync(fbDir).filter(n => n.endsWith('.json')) : []);
     // Flagged candidates you haven't reviewed yet: near-copies of these shouldn't be sent for review again.
     if (fs.existsSync(cDir)) for (const f of fs.readdirSync(cDir).filter(n => n.endsWith('.json') && !decidedFiles.has(n))) {
         const cands = readJson(path.join(cDir, f), null);
-        if (cands) for (const c of cands.candidates) pending.push(c.hash);
+        if (cands) for (const c of cands.candidates) { pending.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); }
     }
-    if (!decidedFiles.size) return { accepted, rejected, pending };
+    if (!decidedFiles.size) return { accepted, rejected, pending, md5s };
     for (const f of decidedFiles) {
         const fb = readJson(path.join(fbDir, f), null);
         const cands = readJson(path.join(cDir, f), null);
         if (!fb || !cands) continue;
         const byId = new Map(cands.candidates.map(c => [c.id, c]));
-        for (const id of fb.accepted || []) { const c = byId.get(id); if (c) accepted.push(c.hash); }
+        for (const id of fb.accepted || []) { const c = byId.get(id); if (c) { accepted.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
         // Rejections judged from unreadable previews aren't used to suppress anything.
-        if (!fb.ignoreRejections) for (const r of fb.rejected || []) { const c = byId.get(r.id); if (c) rejected.push(c.hash); }
+        if (!fb.ignoreRejections) for (const r of fb.rejected || []) { const c = byId.get(r.id); if (c) { rejected.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
     }
-    return { accepted, rejected, pending };
+    return { accepted, rejected, pending, md5s };
 }
 const decisions = loadDecisions();
 const knownHashes = [...new Set([
@@ -207,7 +211,7 @@ async function scanBoard(board) {
     bs.lastModified = list.lastModified;
 
     const live = {};
-    for (const page of list.json) for (const t of page.threads) live[t.no] = { images: t.images || 0, opImage: !!t.tim };
+    for (const page of list.json) for (const t of page.threads) live[t.no] = { images: t.images || 0, opImage: !!t.tim, entry: t };
     const changed = Object.keys(live).filter(no => {
         const prev = bs.threads[no];
         return !prev || typeof prev !== 'object' || live[no].images > prev.images;
@@ -216,8 +220,31 @@ async function scanBoard(board) {
     log(`/${board}/: ${Object.keys(live).length} threads, ${changed.length} with new images`);
 
     const counts = new Map(); // md5 -> {count, first post}
+    const addPost = (p, no) => {
+        if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) return;
+        st.postsWithImages++;
+        const isOp = p.resto === 0;
+        const c = counts.get(p.md5);
+        if (c) { c.count++; if (isOp) c.op = true; }
+        else counts.set(p.md5, { md5: p.md5, board, tim: p.tim, ext: p.ext, thread: Number(no), post: p.no, count: 1, op: isOp });
+    };
+    // The catalog carries each thread's last 5 replies. If every image added since the last check is
+    // among them (usual on an hourly schedule), take them from there instead of fetching the thread.
+    // Image counts come from the same catalog snapshot, so the newest N images are the last N image
+    // posts in last_replies.
+    const fromCatalog = no => {
+        const e = live[no].entry, prev = bs.threads[no];
+        const imgs = (e.last_replies || []).filter(p => p.tim);
+        const isNew = !prev || typeof prev !== 'object';
+        const need = isNew ? live[no].images : live[no].images - prev.images;
+        if (need > imgs.length || need < 0) return false;
+        if (isNew) addPost({ ...e, resto: 0 }, no);
+        for (const p of imgs.slice(imgs.length - need)) addPost(p, no);
+        return true;
+    };
     let stopped = false;
     for (const no of changed) {
+        if (fromCatalog(no)) { st.threadsFromCatalog = (st.threadsFromCatalog || 0) + 1; metrics.threadsFromCatalog = (metrics.threadsFromCatalog || 0) + 1; bs.threads[no] = { images: live[no].images }; continue; }
         if (Date.now() > deadline) { stopped = true; break; }
         let res;
         try { res = await getJson(`${API}/${board}/thread/${no}.json`); }
@@ -225,14 +252,7 @@ async function scanBoard(board) {
         if (res.gone) continue;
         st.threadsFetched++;
         bs.threads[no] = { images: live[no].images };
-        for (const p of res.json.posts) {
-            if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) continue;
-            st.postsWithImages++;
-            const isOp = p.resto === 0;
-            const c = counts.get(p.md5);
-            if (c) { c.count++; if (isOp) c.op = true; }
-            else counts.set(p.md5, { md5: p.md5, board, tim: p.tim, ext: p.ext, thread: Number(no), post: p.no, count: 1, op: isOp });
-        }
+        for (const p of res.json.posts) addPost(p, no);
     }
     // Stopped by the time limit: clear the catalog date so the next run doesn't get "not modified"
     // and skip the threads this run didn't reach.
@@ -243,6 +263,11 @@ async function scanBoard(board) {
     const queued = new Map(queue.map(q => [q.md5, q]));
     for (const item of counts.values()) {
         if (seen[item.md5]) continue;
+        if (decisions.md5s.has(item.md5) || negMd5[item.md5]) {
+            seen[item.md5] = NOW;
+            st.skippedByMd5 = (st.skippedByMd5 || 0) + 1; metrics.skippedByMd5 = (metrics.skippedByMd5 || 0) + 1;
+            continue;
+        }
         const q = queued.get(item.md5);
         if (q) { q.count += item.count; if (item.op) q.op = true; continue; }
         queue.push({ ...item, t: NOW });
@@ -469,6 +494,8 @@ function pruneSeen() {
         for (const k of keys.slice(0, keys.length - maxSeen)) delete seen[k];
     }
     for (const [k, t] of Object.entries(cleared)) if (t < cutoff) delete cleared[k];
+    const nCutoff = NOW - (CONFIG.negRetentionDays || 60) * 86400e3;
+    for (const [k, t] of Object.entries(negMd5)) if (t < nCutoff) delete negMd5[k];
     const qCutoff = NOW - CONFIG.queueRetentionDays * 86400e3;
     queue = queue.filter(q => q.t >= qCutoff);
 }
@@ -511,6 +538,7 @@ async function main() {
     writeJson(statePath('threads.json'), threadsState);
     writeJson(statePath('seen.json'), seen);
     writeJson(statePath('cleared.json'), cleared);
+    writeJson(statePath('negmd5.json'), negMd5);
     writeJson(statePath('queue.json'), queue);
     const jobStart = Number(process.env.JOB_START || 0) * 1000;
     stats._boards = Object.fromEntries(BOARDS.map(b => {

@@ -19,11 +19,10 @@ import time
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import dequantize, load_config, load_training, quantize, read_json  # noqa: E402
+from common import dequantize, load_config, load_training, make_classifier, quantize, read_json  # noqa: E402
 from embed import embed, load_model  # noqa: E402
 from secret import decrypt_str, encrypt_bytes  # noqa: E402
 
@@ -47,10 +46,10 @@ def bootstrap_set(data_dir, training_branch, session):
     return X, np.array([int(r['label']) for r in rows])
 
 
-def pick_threshold(X, y, catch):
+def pick_threshold(X, y, catch, clf_name='logreg'):
     scores = np.zeros(len(y))
     for train, test in StratifiedKFold(n_splits=5, shuffle=True, random_state=0).split(X, y):
-        clf = LogisticRegression(C=2.0, class_weight='balanced', max_iter=5000).fit(X[train], y[train])
+        clf = make_classifier(clf_name).fit(X[train], y[train])
         scores[test] = clf.predict_proba(X[test])[:, 1]
     pos = scores[y == 1]
     thr = float(np.quantile(pos, 1 - catch)) if catch < 1 else float(pos.min())
@@ -58,7 +57,8 @@ def pick_threshold(X, y, catch):
     return thr, cleared_share
 
 
-def draw_sheets(items, thumbs, out_dir, cfg):
+def draw_sheets(items, thumbs, out_dir, cfg, first=1):
+    """items: dicts with '_key' (thumbnail) and 'n' (label); cfg: cols, rows, tile, label."""
     cols, rows, tile, label = cfg['cols'], cfg['rows'], cfg['tile'], cfg['label']
     per = cols * rows
     try:
@@ -79,13 +79,58 @@ def draw_sheets(items, thumbs, out_dir, cfg):
             d.rectangle([x, y, x + tile - 1, y + label - 1], fill=(255, 212, 0))
             d.text((x + 4, y + 1), str(it['n']), fill=(0, 0, 0), font=font)
             d.rectangle([x, y, x + tile - 1, y + tile + label - 1], outline=(68, 68, 68))
-        name = f'sheet-{s // per + 1:02d}.jpg.enc'
+        name = f'sheet-{first + s // per:02d}.jpg.enc'
         buf = io.BytesIO()
         sheet.save(buf, format='JPEG', quality=82)
         with open(os.path.join(out_dir, name), 'wb') as f:
             f.write(encrypt_bytes(buf.getvalue()))
         names.append(name)
     return names
+
+
+def lay_out(keep, thumbs, bdir, cfg, bid):
+    """Number the kept images and draw their sheets.
+
+    A/B test (config "denseTest"): each image is randomly shown on normal sheets (cols x rows at
+    tile px) or dense sheets (denseCols x denseRows at denseTile px); its manifest item records
+    which ("layout"). About denseOverlap of them are also shown a second time in the other layout,
+    listed in manifest "dups" as {n, of}; record_review.mjs keeps those apart, so the two answers for
+    the same image can be compared (ab_report.mjs). Normal sheets come first, then dense ones;
+    within each, highest score first, so the duplicates sit among similar images.
+    """
+    if not keep:
+        return keep, [], []
+    t = cfg.get('denseTest')
+    if not t:
+        for i, it in enumerate(keep, 1):
+            it['n'] = i
+        return keep, [], draw_sheets(keep, thumbs, bdir, cfg)
+    rng = random.Random('layout-' + bid)
+    for it in keep:
+        it['layout'] = 'dense' if rng.random() < 0.5 else 'normal'
+    tiles = {'normal': [], 'dense': []}
+    for it in keep:
+        tiles[it['layout']].append({'item': it, 'score': it.get('score', 0)})
+        if rng.random() < t.get('overlap', 0.05):
+            other = 'normal' if it['layout'] == 'dense' else 'dense'
+            tiles[other].append({'item': it, 'score': it.get('score', 0), 'dup': True})
+    n, dups, sheets = 0, [], []
+    dense_cfg = {'cols': t.get('cols', 10), 'rows': t.get('rows', 10), 'tile': t.get('tile', 100), 'label': cfg['label']}
+    for layout, lcfg in (('normal', cfg), ('dense', dense_cfg)):
+        order = sorted(tiles[layout], key=lambda x: -x['score'])
+        drawn = []
+        for x in order:
+            n += 1
+            if x.get('dup'):
+                dups.append({'n': n, 'layout': layout, '_of': x['item']})
+            else:
+                x['item']['n'] = n
+            drawn.append({'_key': x['item']['_key'], 'n': n})
+        if drawn:
+            sheets += draw_sheets(drawn, thumbs, bdir, lcfg, first=len(sheets) + 1)
+    dups = [{'n': d['n'], 'layout': d['layout'], 'of': d['_of']['n']} for d in dups]
+    keep.sort(key=lambda it: it['n'])
+    return keep, dups, sheets
 
 
 def main(root, data_dir, thumbs_dir, training_branch=None):
@@ -159,8 +204,8 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             'realPositives': real_pos, 'images': len(items)}
     keep = items
     if y.sum() >= cfg.get('minTrainingPositives', 50) and (y == 0).sum() >= cfg.get('minTrainingNegatives', 200):
-        thr, cleared_share = pick_threshold(X, y, cfg.get('catchRate', 0.98))
-        clf = LogisticRegression(C=2.0, class_weight='balanced', max_iter=5000).fit(X, y)
+        thr, cleared_share = pick_threshold(X, y, cfg.get('catchRate', 0.98), cfg.get('classifier', 'logreg'))
+        clf = make_classifier(cfg.get('classifier', 'logreg')).fit(X, y)
         scores = clf.predict_proba(E)[:, 1]
         rng = random.Random(bid)
         audit_rate = cfg.get('auditRate', 0.05)
@@ -176,6 +221,25 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             else:
                 cleared += 1
         keep.sort(key=lambda it: -it['score'])
+        # Confident non-matches (far below the cut-off, not kept as checks): remember their MD5s so
+        # the collector skips exact reposts without downloading them (expires after negRetentionDays).
+        neg_max = cfg.get('negMaxScore', 0.02)
+        neg_path = os.path.join(data_dir, 'state', 'negmd5.json')
+        neg = read_json(neg_path, {}) or {}
+        now_ms = int(time.time() * 1000)
+        added = 0
+        for it, sc in zip(items, scores):
+            if sc < neg_max and sc < thr and not it.get('audit'):  # never anything kept for review
+                for m in [it.get('md5')] + list(it.get('alsoMd5') or []):
+                    if m:
+                        neg[m] = now_ms
+                        added += 1
+        cap = cfg.get('maxNegMd5', 500000)
+        if len(neg) > cap:
+            neg = dict(sorted(neg.items(), key=lambda kv: kv[1])[-cap:])
+        with open(neg_path, 'w') as f:
+            json.dump(neg, f)
+        info['confidentNonMatchMd5sAdded'] = added
         info.update({'threshold': round(thr, 4), 'catchRate': cfg.get('catchRate', 0.98),
                      'expectedNonmatchesCleared': round(cleared_share, 3),
                      'autoCleared': cleared, 'audited': audited, 'kept': len(keep)})
@@ -184,12 +248,12 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
 
     for old in glob.glob(os.path.join(bdir, 'sheet-*.jpg*')):
         os.remove(old)
-    for i, it in enumerate(keep, 1):
-        it['n'] = i
-    sheets = draw_sheets(keep, thumbs, bdir, cfg) if keep else []
+    keep, dups, sheets = lay_out(keep, thumbs, bdir, cfg, bid)
     for it in keep:
         del it['_key']
     manifest.update({'items': keep, 'sheets': sheets, 'model': info})
+    if dups:
+        manifest['dups'] = dups
     with open(os.path.join(bdir, 'manifest.json'), 'w') as f:
         json.dump(manifest, f)
 

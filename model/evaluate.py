@@ -12,18 +12,17 @@ import os
 import sys
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import feedback_labels, load_config, read_json, row_vector, training_path  # noqa: E402
+from common import CLASSIFIERS, feedback_labels, load_config, make_classifier, read_json, row_vector, training_path  # noqa: E402
 
 
-def cross_val_scores(X, y):
+def cross_val_scores(X, y, clf_name='logreg'):
     scores = np.zeros(len(y))
     for train, test in StratifiedKFold(n_splits=5, shuffle=True, random_state=0).split(X, y):
-        clf = LogisticRegression(C=2.0, class_weight='balanced', max_iter=5000).fit(X[train], y[train])
+        clf = make_classifier(clf_name).fit(X[train], y[train])
         scores[test] = clf.predict_proba(X[test])[:, 1]
     return scores
 
@@ -67,6 +66,19 @@ def main(root, data_dir, out_path):
             report['models'][m] = summarize(cross_val_scores(X, y), y)
     else:
         report['note'] = 'not enough rows labelled by every model yet'
+
+    # Classifiers, on the sorting model's embeddings over all of its labelled rows.
+    own = [(row_vector(r, first), l) for r, l in rows]
+    own = [(v, l) for v, l in own if v is not None]
+    yc = np.array([l for _, l in own], dtype=int)
+    report['classifiers'] = {'current': cfg.get('classifier', 'logreg'), 'rows': len(own), 'results': {}}
+    if len(own) >= 100 and 20 <= yc.sum() <= len(yc) - 20:
+        Xc = np.stack([v for v, _ in own])
+        for name in CLASSIFIERS:
+            try:
+                report['classifiers']['results'][name] = summarize(cross_val_scores(Xc, yc, name), yc)
+            except Exception as e:
+                report['classifiers']['results'][name] = {'error': str(e)[:200]}
     print(json.dumps(report, indent=1))
     with open(out_path, 'w') as f:
         json.dump(report, f, indent=1)
