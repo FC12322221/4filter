@@ -179,18 +179,6 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
     timing[cfg.get('embeddingModel', 'mobileclip_s0')] = round(1000 * (time.time() - t) / max(1, len(imgs)), 1)
     for it, v in zip(items, E):
         it['emb'], it['embScale'] = quantize(v)
-    # Shadow models: stored with the labels for model/evaluate.py, not used for sorting.
-    for m in shadows:
-        name = m if isinstance(m, str) else m.name
-        try:
-            t = time.time()
-            Es = embed(None if isinstance(m, str) else m, imgs)
-            timing[name] = round(1000 * (time.time() - t) / max(1, len(imgs)), 1)
-        except Exception as e:
-            print(f'score: shadow model {name} failed: {e}')
-            continue
-        for it, v in zip(items, Es):
-            it.setdefault('embx', {})[name] = list(quantize(v))
 
     X, y = load_training(root, data_dir, cfg.get('embeddingModel', 'mobileclip_s0'))
     real_pos = int(y.sum())
@@ -246,6 +234,20 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
     else:
         info.update({'autoCleared': 0, 'kept': len(items), 'note': 'not enough labelled examples yet; sorted only'})
 
+    # Shadow models: stored with the labels for model/evaluate.py, not used for sorting. Only images
+    # kept for review ever get labels, so only those are embedded (the rest would be wasted time).
+    kept_imgs = [thumbs[it['_key']] for it in keep]
+    for m in shadows:
+        name = m if isinstance(m, str) else m.name
+        try:
+            t = time.time()
+            Es = embed(None if isinstance(m, str) else m, kept_imgs)
+            timing[name] = round(1000 * (time.time() - t) / max(1, len(kept_imgs)), 1)
+        except Exception as e:
+            print(f'score: shadow model {name} failed: {e}')
+            continue
+        for it, v in zip(keep, Es):
+            it.setdefault('embx', {})[name] = list(quantize(v))
     for old in glob.glob(os.path.join(bdir, 'sheet-*.jpg*')):
         os.remove(old)
     keep, dups, sheets = lay_out(keep, thumbs, bdir, cfg, bid)
