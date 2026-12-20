@@ -91,6 +91,8 @@ Use "not sure" for genuine edge cases only.
 - (12-20) Owner rejected countryballs/flag-coloured blobs, nationality caricatures (flag-shirted "burger" beaver,
   sunglasses German, "Der Ossi", "fictional character would agree" fat guy), off-model green frog heads, and
   detailed caricatures of specific people even when wojak-adjacent. Flag only the plain classic template faces.
+- (12-20 later) Owner rejected cat-eared girl drawings in a wojak-ish line style (grinning, "GEM" sign, smoking in a
+  hoodie; all as unsure), a crop showing only green hands with no Pepe face, and a grotesque MAGA-hat caricature.
 
 ## Owner feedback
 

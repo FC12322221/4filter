@@ -1,0 +1,73 @@
+{
+ "batch": "20261220-145854",
+ "reviewed": 126,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  18,
+  20,
+  22,
+  68,
+  69,
+  70,
+  71,
+  72,
+  73,
+  74,
+  75,
+  76,
+  77,
+  78,
+  79,
+  80,
+  81,
+  85,
+  87,
+  89
+ ],
+ "unsure": [
+  17,
+  100
+ ],
+ "reviewedAt": "2026-12-20T23:42:18.586Z",
+ "dupAnswers": [
+  {
+   "n": 31,
+   "layout": "normal",
+   "answer": "unsure",
+   "of": 100,
+   "ofLayout": "dense",
+   "ofAnswer": "unsure"
+  },
+  {
+   "n": 51,
+   "layout": "normal",
+   "answer": "none",
+   "of": 111,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 60,
+   "layout": "normal",
+   "answer": "none",
+   "of": 120,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  }
+ ]
+}
