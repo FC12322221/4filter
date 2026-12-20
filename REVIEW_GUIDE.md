@@ -88,6 +88,9 @@ Use "not sure" for genuine edge cases only.
 - (12-19 day) Owner rejected green goblins/orcs and a green alien man (not Pepe's face), loose green frog doodles,
   rage-comic faces and a glasses sketch: green skin alone doesn't make a Pepe; the drawing has to be Pepe or
   imitating him.
+- (12-20) Owner rejected countryballs/flag-coloured blobs, nationality caricatures (flag-shirted "burger" beaver,
+  sunglasses German, "Der Ossi", "fictional character would agree" fat guy), off-model green frog heads, and
+  detailed caricatures of specific people even when wojak-adjacent. Flag only the plain classic template faces.
 
 ## Owner feedback
 
