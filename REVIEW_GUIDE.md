@@ -93,6 +93,9 @@ Use "not sure" for genuine edge cases only.
   detailed caricatures of specific people even when wojak-adjacent. Flag only the plain classic template faces.
 - (12-20 later) Owner rejected cat-eared girl drawings in a wojak-ish line style (grinning, "GEM" sign, smoking in a
   hoodie; all as unsure), a crop showing only green hands with no Pepe face, and a grotesque MAGA-hat caricature.
+- (12-20 eve) Owner rejected muscle/gigachad-style line drawings, shaded or realistic screaming faces, off-model
+  coloured frogs (blue Cookie-Monster-like, pixelated), crowd/silhouette charts and a rage-comic red face: only the
+  plain template faces count.
 
 ## Owner feedback
 
