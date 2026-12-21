@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.1.3
+// @version      2.1.4
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -46,7 +46,7 @@ const DEFAULT_SETTINGS = {
     hideCompletely: true,
     addTo4chanXFilter: true,
     addTo4chanXFilterNoStub: true,
-    hammingDistance: 20,
+    hammingDistance: 15,
     hideBtnText: "×",
     showHashInstead: false,
     showNewFilterPopup: true,
@@ -63,6 +63,12 @@ if ("nukeBtnText" in settings) {
     if (old && old !== "☢️" && !GM_getValue("settings", {}).hideBtnText) settings.hideBtnText = old;
     delete settings.nukeBtnText;
     GM_setValue("settings", settings);
+}
+// The default used to be 20; installs that saved settings then still carry it. Move them to 15 once,
+// so the browser hides the same images the collector treats as already filtered.
+if (!GM_getValue("hammingDefault15", false)) {
+    if (settings.hammingDistance === 20) { settings.hammingDistance = 15; GM_setValue("settings", settings); }
+    GM_setValue("hammingDefault15", true);
 }
 
 
@@ -222,7 +228,7 @@ function main() {
                 <div class="fourfilter-footnote"><sup>[1]</sup> 16×16 average hashes (64 hex characters).</div>
                 <div class="fourfilter-footnote"><sup>[2]</sup> If stubs are turned off in 4chan X, this has no effect.</div>
                 <div class="fourfilter-footnote"><sup>[3]</sup> Requires page reload.</div>
-                <div class="fourfilter-footnote"><sup>[4]</sup> Out of 256 bits. Suggested: 15–30.</div>
+                <div class="fourfilter-footnote"><sup>[4]</sup> Out of 256 bits. Default 15, the same distance the collector uses.</div>
                 <div class="fourfilter-footnote"><sup>[5]</sup> Fine-grained token limited to the 4filter repository, with Contents: Read and write. Stored only in your userscript manager.</div>
                 <div class="fourfilter-footnote"><sup>[6]</sup> Decrypts the image previews stored in the 4filter repository. Enter it once; it's stored only in your userscript manager.</div>
             </small>
@@ -264,7 +270,7 @@ function main() {
             settings.addTo4chanXFilterNoStub = document.querySelector("#fourfilter-checkbox-add-to-filter-nostub")?.checked ?? settings.addTo4chanXFilterNoStub;
             settings.hideBtnText = document.querySelector("#fourfilter-hide-button-text")?.value || settings.hideBtnText;
             let hd = parseInt(document.querySelector("#fourfilter-hamming-distance-numeric")?.value, 10);
-            settings.hammingDistance = hd >= 0 && hd <= 256 ? hd : 20;
+            settings.hammingDistance = hd >= 0 && hd <= 256 ? hd : 15;
             settings.showNewFilterPopup = document.querySelector("#fourfilter-checkbox-show-popup")?.checked ?? settings.showNewFilterPopup;
             settings.matchMirrored = document.querySelector("#fourfilter-checkbox-mirrored")?.checked ?? settings.matchMirrored;
             settings.githubRepo = (document.querySelector("#fourfilter-github-repo")?.value || "").trim();
