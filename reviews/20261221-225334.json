@@ -1,0 +1,145 @@
+{
+ "batch": "20261221-225334",
+ "reviewed": 169,
+ "flagged": [
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  17,
+  18,
+  22,
+  23,
+  24,
+  36,
+  92,
+  93,
+  94,
+  95,
+  96,
+  97,
+  98,
+  99,
+  100,
+  102,
+  103,
+  104,
+  105,
+  106,
+  107,
+  108,
+  109,
+  110,
+  111,
+  113,
+  114,
+  115,
+  116,
+  117,
+  119
+ ],
+ "unsure": [
+  127
+ ],
+ "reviewedAt": "2026-12-21T23:42:51.557Z",
+ "dupAnswers": [
+  {
+   "n": 1,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 94,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 16,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 106,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 39,
+   "layout": "normal",
+   "answer": "none",
+   "of": 134,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 55,
+   "layout": "normal",
+   "answer": "none",
+   "of": 141,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 79,
+   "layout": "normal",
+   "answer": "none",
+   "of": 173,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 80,
+   "layout": "normal",
+   "answer": "none",
+   "of": 174,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 101,
+   "layout": "dense",
+   "answer": "flagged",
+   "of": 9,
+   "ofLayout": "normal",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 130,
+   "layout": "dense",
+   "answer": "none",
+   "of": 27,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 144,
+   "layout": "dense",
+   "answer": "none",
+   "of": 60,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 158,
+   "layout": "dense",
+   "answer": "none",
+   "of": 68,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 175,
+   "layout": "dense",
+   "answer": "none",
+   "of": 83,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  }
+ ]
+}
