@@ -10,9 +10,11 @@ Until there are enough labelled examples, nothing is cleared; images are only so
 """
 import base64
 import glob
+import hashlib
 import io
 import json
 import os
+import pickle
 import random
 import sys
 import time
@@ -71,6 +73,54 @@ def pick_audit_rate(root, cfg):
         return hi, {'audits': audits, 'hits': hits, 'note': 'too few checks on record; full rate'}
     rate = lo + (hi - lo) * min(1.0, (hits / audits) / full_at)
     return rate, {'audits': audits, 'hits': hits}
+
+
+CLASSIFIER_CACHE = os.environ.get('CLASSIFIER_CACHE', os.path.expanduser('~/.cache/4filter-classifier'))
+_trained = {}
+
+
+def trained_classifier(X, y, cfg):
+    """The classifier and its cut-off for this training set, trained only when the set has changed.
+
+    Cross-validating and fitting takes minutes and grows with the training set, but the set only
+    changes when reviews or feedback land (a few times a day), so the result is kept in
+    CLASSIFIER_CACHE (restored and saved by the workflow's Actions cache, never committed) and
+    reused while the fingerprint of the labelled data and settings matches.
+    Returns (classifier, threshold, cleared_share, reused).
+    """
+    import sklearn
+    name, catch = cfg.get('classifier', 'logreg'), cfg.get('catchRate', 0.98)
+    h = hashlib.sha256()
+    for part in (np.ascontiguousarray(X, np.float32).tobytes(), np.asarray(y, np.int8).tobytes(),
+                 json.dumps([name, catch, sklearn.__version__]).encode()):
+        h.update(part)
+    fp = h.hexdigest()
+    if fp in _trained:
+        return (*_trained[fp], True)
+    meta_path = os.path.join(CLASSIFIER_CACHE, 'meta.json')
+    clf_path = os.path.join(CLASSIFIER_CACHE, 'classifier.pkl')
+    meta = read_json(meta_path, {}) or {}
+    if meta.get('fingerprint') == fp and os.path.exists(clf_path):
+        try:
+            with open(clf_path, 'rb') as f:
+                clf = pickle.load(f)
+            _trained[fp] = (clf, meta['threshold'], meta['clearedShare'])
+            print('score: training set unchanged, reusing the trained classifier')
+            return (*_trained[fp], True)
+        except Exception as e:  # a broken cache only costs a retrain
+            print(f'score: cached classifier unusable ({e}); retraining')
+    t = time.time()
+    thr, cleared_share = pick_threshold(X, y, catch, name)
+    clf = make_classifier(name).fit(X, y)
+    print(f'score: trained the classifier in {time.time() - t:.0f}s')
+    os.makedirs(CLASSIFIER_CACHE, exist_ok=True)
+    with open(clf_path, 'wb') as f:
+        pickle.dump(clf, f)
+    with open(meta_path, 'w') as f:
+        json.dump({'fingerprint': fp, 'threshold': thr, 'clearedShare': cleared_share,
+                   'rows': int(len(y)), 'positives': int(np.sum(y)), 'trainedSeconds': round(time.time() - t)}, f)
+    _trained[fp] = (clf, thr, cleared_share)
+    return clf, thr, cleared_share, False
 
 
 def pick_threshold(X, y, catch, clf_name='logreg'):
@@ -244,8 +294,8 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             'realPositives': real_pos, 'images': len(items)}
     keep = items
     if y.sum() >= cfg.get('minTrainingPositives', 50) and (y == 0).sum() >= cfg.get('minTrainingNegatives', 200):
-        thr, cleared_share = pick_threshold(X, y, cfg.get('catchRate', 0.98), cfg.get('classifier', 'logreg'))
-        clf = make_classifier(cfg.get('classifier', 'logreg')).fit(X, y)
+        clf, thr, cleared_share, reused = trained_classifier(X, y, cfg)
+        info['classifierReused'] = reused
         scores = clf.predict_proba(E)[:, 1]
         rng = random.Random(bid)
         audit_rate, audit_basis = pick_audit_rate(root, cfg)

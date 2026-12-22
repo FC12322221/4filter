@@ -81,10 +81,28 @@ jobs:
           FILTER_KEY: ${{ secrets.FILTER_KEY }}
         run: node collect.mjs
 
+      # The trained classifier is reused until the labelled data changes (see model/score.py).
+      # Restores the most recent one; score.py checks it still matches before using it.
+      - name: Restore trained classifier
+        uses: actions/cache/restore@v4
+        with:
+          path: classifier-cache
+          key: classifier-${{ github.run_id }}
+          restore-keys: classifier-
+
       - name: Score, clear obvious non-matches, sort
         env:
           FILTER_KEY: ${{ secrets.FILTER_KEY }}
+          CLASSIFIER_CACHE: ${{ github.workspace }}/classifier-cache
         run: python model/score.py . data-branch thumbs training-branch
+
+      # Saved under the training set's fingerprint, so an unchanged classifier isn't saved again.
+      - name: Save trained classifier
+        if: hashFiles('classifier-cache/meta.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: classifier-cache
+          key: classifier-${{ hashFiles('classifier-cache/meta.json') }}
 
       - name: Make sure nothing unencrypted is about to be published
         run: node check_no_images.mjs data-branch
