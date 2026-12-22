@@ -102,6 +102,9 @@ Use "not sure" for genuine edge cases only.
 - (12-22) Owner rejected brown Spurdo-mouth bear edits (orange shirt, soda can, SS uniform: Spurdo, not Bobo or apu),
   the glowing green cartoon face in a monitor (twice, as unsure), a CIA "glowing" sunglasses stick figure, fat/bearded
   caricatures with glasses, a tree-stump "FACT" cartoon and green-faced Santa-hat figures that aren't Pepe's face.
+- (12-22 later) Owner rejected more off-template line drawings (big-toothed hugging figure, long-nosed grinning
+  head, Santa-hat jowly face, shaded Santa-hat portrait), another Spurdo bear edit, a TMNT turtle, a yellow
+  figure with a flag ball, an anime-face comparison meme and a Norway rage-comic strip: no wojak/pepe template.
 
 ## Owner feedback
 
