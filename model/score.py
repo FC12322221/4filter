@@ -46,6 +46,33 @@ def bootstrap_set(data_dir, training_branch, session):
     return X, np.array([int(r['label']) for r in rows])
 
 
+def pick_audit_rate(root, cfg):
+    """Share of cleared images kept as random checks, scaled to how often checks turn out to be hits.
+
+    The checks measure how many pepes/wojaks the model clears by mistake. When that's rare, a small
+    sample is enough to notice it getting worse, so the rate runs from auditMinRate (no hits) up to
+    auditRate (hit rate at or above auditFullRateAtHits). Based on the most recent reviewed checks,
+    up to auditWindow of them; with fewer than auditMinSample on record, the full rate is used.
+    """
+    hi = cfg.get('auditRate', 0.05)
+    lo = cfg.get('auditMinRate', hi)
+    full_at = cfg.get('auditFullRateAtHits', 0.02)
+    window, min_sample = cfg.get('auditWindow', 1000), cfg.get('auditMinSample', 300)
+    audits = hits = 0
+    for path in sorted(glob.glob(os.path.join(root, 'reviews', '*.json')), reverse=True):
+        r = read_json(path) or {}
+        if r.get('audits') is None:
+            continue
+        audits += r['audits']
+        hits += r.get('auditFlagged', 0)
+        if audits >= window:
+            break
+    if audits < min_sample:
+        return hi, {'audits': audits, 'hits': hits, 'note': 'too few checks on record; full rate'}
+    rate = lo + (hi - lo) * min(1.0, (hits / audits) / full_at)
+    return rate, {'audits': audits, 'hits': hits}
+
+
 def pick_threshold(X, y, catch, clf_name='logreg'):
     scores = np.zeros(len(y))
     for train, test in StratifiedKFold(n_splits=5, shuffle=True, random_state=0).split(X, y):
@@ -221,7 +248,9 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
         clf = make_classifier(cfg.get('classifier', 'logreg')).fit(X, y)
         scores = clf.predict_proba(E)[:, 1]
         rng = random.Random(bid)
-        audit_rate = cfg.get('auditRate', 0.05)
+        audit_rate, audit_basis = pick_audit_rate(root, cfg)
+        info['auditRate'] = round(audit_rate, 4)
+        info['auditBasis'] = audit_basis
         keep, cleared, audited = [], 0, 0
         for it, sc in zip(items, scores):
             it['score'] = round(float(sc), 4)
