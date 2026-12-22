@@ -1,0 +1,151 @@
+{
+ "batch": "20261222-012416",
+ "reviewed": 236,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  14,
+  15,
+  16,
+  17,
+  19,
+  20,
+  23,
+  114,
+  115,
+  116,
+  117,
+  118,
+  119,
+  120,
+  121,
+  122,
+  123,
+  124,
+  125,
+  126,
+  127,
+  128,
+  129,
+  130,
+  131,
+  132,
+  133,
+  134,
+  135,
+  136,
+  137,
+  139,
+  140,
+  142,
+  143,
+  144,
+  145,
+  146,
+  156
+ ],
+ "unsure": [
+  148
+ ],
+ "reviewedAt": "2026-12-22T11:42:28.728Z",
+ "audits": 141,
+ "auditFlagged": 0,
+ "dupAnswers": [
+  {
+   "n": 5,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 120,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 12,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 133,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 13,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 134,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 57,
+   "layout": "normal",
+   "answer": "none",
+   "of": 202,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 71,
+   "layout": "normal",
+   "answer": "none",
+   "of": 209,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 84,
+   "layout": "normal",
+   "answer": "none",
+   "of": 216,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 87,
+   "layout": "normal",
+   "answer": "none",
+   "of": 220,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 94,
+   "layout": "normal",
+   "answer": "none",
+   "of": 223,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 160,
+   "layout": "dense",
+   "answer": "none",
+   "of": 29,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 182,
+   "layout": "dense",
+   "answer": "none",
+   "of": 48,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 198,
+   "layout": "dense",
+   "answer": "none",
+   "of": 56,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  }
+ ]
+}

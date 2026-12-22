@@ -99,6 +99,9 @@ Use "not sure" for genuine edge cases only.
 - (12-21) Owner rejected the rasta/stoner cartoon frog (twice: it's a different frog, not Pepe's face), the Chinese
   crying panda-head meme, rage-comic girl line drawings, the "societal collapse" talking heads again and a frog in
   a 40k/Warhammer panel. Not Pepe's face or the wojak template → don't flag.
+- (12-22) Owner rejected brown Spurdo-mouth bear edits (orange shirt, soda can, SS uniform: Spurdo, not Bobo or apu),
+  the glowing green cartoon face in a monitor (twice, as unsure), a CIA "glowing" sunglasses stick figure, fat/bearded
+  caricatures with glasses, a tree-stump "FACT" cartoon and green-faced Santa-hat figures that aren't Pepe's face.
 
 ## Owner feedback
 

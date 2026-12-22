@@ -1,0 +1,37 @@
+{
+ "batch": "20261222-071505",
+ "reviewed": 29,
+ "flagged": [
+  1,
+  2,
+  3,
+  5,
+  6,
+  8,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  25
+ ],
+ "unsure": [
+  4,
+  23
+ ],
+ "reviewedAt": "2026-12-22T11:44:20.761Z",
+ "audits": 4,
+ "auditFlagged": 0,
+ "flaggedNearKnown": 0,
+ "dupAnswers": [
+  {
+   "n": 26,
+   "layout": "dense",
+   "answer": "none",
+   "of": 14,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  }
+ ]
+}

@@ -1,0 +1,143 @@
+{
+ "batch": "20261221-234904",
+ "reviewed": 150,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  13,
+  14,
+  17,
+  18,
+  78,
+  79,
+  80,
+  81,
+  82,
+  83,
+  84,
+  86,
+  87,
+  89,
+  90,
+  92,
+  94,
+  96,
+  97,
+  98,
+  101,
+  106
+ ],
+ "unsure": [
+  99,
+  104
+ ],
+ "reviewedAt": "2026-12-22T11:42:06.310Z",
+ "audits": 90,
+ "auditFlagged": 0,
+ "dupAnswers": [
+  {
+   "n": 19,
+   "layout": "normal",
+   "answer": "none",
+   "of": 100,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 40,
+   "layout": "normal",
+   "answer": "none",
+   "of": 121,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 53,
+   "layout": "normal",
+   "answer": "none",
+   "of": 138,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 61,
+   "layout": "normal",
+   "answer": "none",
+   "of": 141,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 102,
+   "layout": "dense",
+   "answer": "none",
+   "of": 20,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 124,
+   "layout": "dense",
+   "answer": "none",
+   "of": 44,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 130,
+   "layout": "dense",
+   "answer": "none",
+   "of": 48,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 131,
+   "layout": "dense",
+   "answer": "none",
+   "of": 49,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 140,
+   "layout": "dense",
+   "answer": "none",
+   "of": 56,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 147,
+   "layout": "dense",
+   "answer": "none",
+   "of": 65,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 149,
+   "layout": "dense",
+   "answer": "none",
+   "of": 67,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 152,
+   "layout": "dense",
+   "answer": "none",
+   "of": 71,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  }
+ ]
+}
