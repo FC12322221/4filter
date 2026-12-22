@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.1.4
+// @version      2.1.5
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -12,6 +12,7 @@
 // @match        https://boards.4chan.org/*/
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
 // @connect      api.github.com
@@ -27,20 +28,41 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let filteredImageHashes = GM_getValue("filteredImageHashes", []).filter(e => e.trim() !== "");
 let alreadyNotifiedMD5s = GM_getValue("alreadyNotifiedMD5s", []);
+// In-memory copies of the stored MD5/hash lists, as Sets. These lists are checked for every matched
+// image on a page, and reading a stored list parses the whole of it, which got slow as the lists grew.
+// The copies follow this tab's own changes, and other tabs' changes where the userscript manager
+// supports value-change listeners (otherwise on the next page load).
+const storedSets = {};
+const storedSet = key => storedSets[key] ||= new Set(GM_getValue(key, []));
+if (typeof GM_addValueChangeListener === "function") {
+    for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes"]) {
+        GM_addValueChangeListener(key, (k, oldValue, newValue, remote) => {
+            if (!remote) return;
+            storedSets[k] = new Set(newValue || []);
+            if (k === "alreadyNotifiedMD5s") alreadyNotifiedMD5s = newValue || [];
+        });
+    }
+}
 // Lists shared by every open tab. Each change re-reads the stored list first, so one tab doesn't
 // overwrite another tab's additions with its own stale copy.
 function updateStoredList(key, fn) {
     const next = fn(GM_getValue(key, []));
     GM_setValue(key, next);
+    storedSets[key] = new Set(next);
     return next;
 }
-const rememberNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyNotifiedMD5s", l => l.includes(md5) ? l : l.concat(md5)); };
+// Capped like the other lists, so it can't grow without limit.
+const rememberNotified = md5 => {
+    if (storedSet("alreadyNotifiedMD5s").has(md5)) return;
+    alreadyNotifiedMD5s = updateStoredList("alreadyNotifiedMD5s", l => l.includes(md5) ? l : l.concat(md5).slice(-20000));
+};
+const isNotified = md5 => !!md5 && storedSet("alreadyNotifiedMD5s").has(md5);
 const forgetNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyNotifiedMD5s", l => l.filter(m => m !== md5)); };
 // Images you un-filtered from the corner pop-up: never hidden again by hash, even if another stored
 // hash is still close enough to match (and so never put back into 4chan X's MD5 filter).
-const isUnfiltered = md5 => !!md5 && GM_getValue("unfilteredMD5s", []).includes(md5);
+const isUnfiltered = md5 => !!md5 && storedSet("unfilteredMD5s").has(md5);
 // Hashes you added yourself with the hide button: matches against them aren't news, so no pop-up.
-const isManualHash = h => !!h && GM_getValue("manualHashes", []).includes(h);
+const isManualHash = h => !!h && storedSet("manualHashes").has(h);
 const DEFAULT_SETTINGS = {
     use4chanX: true,
     hideCompletely: true,
@@ -257,8 +279,8 @@ function main() {
 
         document.querySelector("#fourfilter-clear-notified")?.addEventListener("click", function() {
             alreadyNotifiedMD5s = [];
-            GM_setValue("alreadyNotifiedMD5s", []);
-            GM_setValue("unfilteredMD5s", []);
+            updateStoredList("alreadyNotifiedMD5s", () => []);
+            updateStoredList("unfilteredMD5s", () => []);
             alert("Already-notified MD5 list cleared.");
         });
 
@@ -409,7 +431,7 @@ async function processOneImage(img, md5Collector) {
         if (!match || isUnfiltered(md5)) return;
 
         hidePost(hash, post, false);
-        if (settings.showNewFilterPopup && md5 && !GM_getValue("alreadyNotifiedMD5s", []).includes(md5) && !isManualHash(match.storedHash)) {
+        if (settings.showNewFilterPopup && md5 && !isNotified(md5) && !isManualHash(match.storedHash)) {
             queueNewFilterNotification(img, match, post);
             rememberNotified(md5);
         }
@@ -589,7 +611,7 @@ function addHideButton(post) {
             const done = hidePost(aHash, post, true);
             const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false };
 
-            if (md5hash && !GM_getValue("alreadyNotifiedMD5s", []).includes(md5hash)) {
+            if (md5hash && !isNotified(md5hash)) {
                 rememberNotified(md5hash);
                 undo.md5Notified = true;
             }
