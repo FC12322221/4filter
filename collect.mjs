@@ -135,7 +135,7 @@ const metrics = { apiRequests: 0, api304: 0, imgRequests: 0, imgBytes: 0, phases
 // seen (exact reposts of a file handled before), md5 (exact reposts of a decided or confidently
 // cleared file), inQueue (already waiting), queued (new files), trialDrop, dead, failed, retry,
 // known (near-copy of a filtered image), rejected, cleared (near-copy of a passed-over image),
-// toModel (sent to the model), merged (near-duplicates merged within the batch).
+// toModel (sent to the model), reread (posts already handled in an earlier run), merged (near-duplicates merged within the batch).
 const runBoards = {};
 const inc = (board, key, n = 1) => { const b = runBoards[board] ||= {}; b[key] = (b[key] || 0) + n; };
 const phase = (name, t0) => { metrics.phases[name] = Math.round((Date.now() - t0) / 100) / 10; };
@@ -236,8 +236,14 @@ async function scanBoard(board) {
     log(`/${board}/: ${Object.keys(live).length} threads, ${changed.length} with new images`);
 
     const counts = new Map(); // md5 -> {count, first post}
+    // Highest post number handled per thread, so posts read before (a thread fetched in full again)
+    // aren't counted as new posts or as reposts in the trend history.
+    const lastPost = {};
     const addPost = (p, no) => {
         if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) return;
+        const prevLast = bs.threads[no]?.last;
+        if (prevLast && p.no <= prevLast) { inc(board, 'reread'); return; }
+        lastPost[no] = Math.max(lastPost[no] || 0, p.no);
         st.postsWithImages++;
         inc(board, 'posts');
         const isOp = p.resto === 0;
@@ -259,17 +265,21 @@ async function scanBoard(board) {
         for (const p of imgs.slice(imgs.length - need)) addPost(p, no);
         return true;
     };
+    const threadEntry = no => {
+        const last = Math.max(bs.threads[no]?.last || 0, lastPost[no] || 0);
+        return last ? { images: live[no].images, last } : { images: live[no].images };
+    };
     let stopped = false;
     for (const no of changed) {
-        if (fromCatalog(no)) { st.threadsFromCatalog = (st.threadsFromCatalog || 0) + 1; metrics.threadsFromCatalog = (metrics.threadsFromCatalog || 0) + 1; bs.threads[no] = { images: live[no].images }; continue; }
+        if (fromCatalog(no)) { st.threadsFromCatalog = (st.threadsFromCatalog || 0) + 1; metrics.threadsFromCatalog = (metrics.threadsFromCatalog || 0) + 1; bs.threads[no] = threadEntry(no); continue; }
         if (Date.now() > deadline) { stopped = true; break; }
         let res;
         try { res = await getJson(`${API}/${board}/thread/${no}.json`); }
         catch (e) { log(`  thread ${no}: ${e.message}`); continue; }
         if (res.gone) continue;
         st.threadsFetched++;
-        bs.threads[no] = { images: live[no].images };
         for (const p of res.json.posts) addPost(p, no);
+        bs.threads[no] = threadEntry(no);
     }
     // Stopped by the time limit: clear the catalog date so the next run doesn't get "not modified"
     // and skip the threads this run didn't reach.

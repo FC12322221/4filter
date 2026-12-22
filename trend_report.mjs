@@ -2,7 +2,7 @@
 //   DATA_DIR=data-branch node trend_report.mjs [--week] [--board pol]
 //
 // Collector side (state/history.jsonl on the data branch, one line per hourly run):
-//   posts/h     image posts read per hour
+//   posts/h     new image posts read per hour (posts already handled in an earlier run excluded)
 //   repost%     share of distinct files skipped as exact reposts (same MD5 handled before)
 //   known%      of the files downloaded and hashed, the share that was a near-copy of a filtered,
 //               rejected or passed-over image (the hash filter at work)
