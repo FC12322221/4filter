@@ -92,10 +92,21 @@ jobs:
       - name: Save data branch (overwritten each run, so it never grows)
         run: |
           cd data-branch
-          rm -rf .git
-          git init -q -b data
-          git config user.name "4filter-bot"
-          git config user.email "4filter-bot@users.noreply.github.com"
-          git add -A
-          git commit -q -m "data $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data:data
+          url="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          msg="data $(date -u +%Y-%m-%dT%H:%MZ)"
+          if [ -e .git ]; then
+            # A commit with no parent, made in the checkout of the previous data commit: the branch
+            # still holds a single commit, but files that didn't change (e.g. earlier days of
+            # state/seen/) are already on GitHub and aren't uploaded again.
+            git add -A
+            tree=$(git write-tree)
+            commit=$(git -c user.name="4filter-bot" -c user.email="4filter-bot@users.noreply.github.com" commit-tree "$tree" -m "$msg")
+            git push -f "$url" "$commit:refs/heads/data"
+          else
+            git init -q -b data
+            git config user.name "4filter-bot"
+            git config user.email "4filter-bot@users.noreply.github.com"
+            git add -A
+            git commit -q -m "$msg"
+            git push -f "$url" data:data
+          fi

@@ -80,6 +80,23 @@ if (per.size) table(
             rate(p.checks, p.hours), ...(BOARD ? [] : [(p.jobSec / 60 / p.hours).toFixed(1)])];
     }));
 
+// Exact reposts by how long ago the file was last seen: how much a longer memory (seenRetentionDays)
+// saves. Reposts older than the memory can't appear here; they are downloaded again instead.
+const ages = new Map();
+for (const h of hist) if (h.repostAge) {
+    const a = ages.get(period(h.t)) || {};
+    for (const [k, n] of Object.entries(h.repostAge)) a[k] = (a[k] || 0) + n;
+    ages.set(period(h.t), a);
+}
+if (ages.size) {
+    const keys = ['<1d', '1-3d', '3-7d', '7-14d', '14-30d', '30d+'];
+    console.log('\nExact reposts (all boards) by time since the file was last seen');
+    table(['period', ...keys], [...ages].sort().map(([d, a]) => {
+        const tot = keys.reduce((s, k) => s + (a[k] || 0), 0);
+        return [d, ...keys.map(k => pct(a[k] || 0, tot))];
+    }));
+}
+
 /* ---------------- review side */
 const fb = new Map(files('feedback').map(f => [f, readJson(path.join(ROOT, 'feedback', f))]));
 const rv = new Map();

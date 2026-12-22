@@ -7,7 +7,7 @@
 //   data/filters.txt                    accepted hashes (main branch)
 //   reviews/<batch>.json                review results (main branch)
 //   $DATA_DIR/state/threads.json        last-modified per thread, so unchanged threads are skipped
-//   $DATA_DIR/state/seen.json           MD5s already handled
+//   $DATA_DIR/state/seen/<day>.txt      MD5s already handled, one file per UTC day last seen
 //   $DATA_DIR/state/queue.json          new images waiting for a batch slot
 //   $DATA_DIR/state/stats.json          per-board numbers
 //   $DATA_DIR/batches/<batch>/          sheet-NN.jpg.enc + manifest.json, removed once reviewed
@@ -41,13 +41,58 @@ const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true })
 
 const statePath = n => path.join(DATA_DIR, 'state', n);
 const threadsState = readJson(statePath('threads.json'), {});
-const seen = readJson(statePath('seen.json'), {});      // md5 -> timestamp
+const seen = loadSeen();                                 // md5 -> time last seen (ms)
 let queue = readJson(statePath('queue.json'), []);       // [{md5, board, tim, thread, post, count, t}]
 const stats = readJson(statePath('stats.json'), {});
 const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: reviewed and not flagged
 // MD5s the model scored far below its cut-off (written by model/score.py). Exact reposts of these are
 // skipped without downloading, for CONFIG.negRetentionDays, so preference changes catch up after that.
 const negMd5 = readJson(statePath('negmd5.json'), {});
+
+// seen: every file handled before, by MD5, with the time it was last seen; reposts refresh it, so
+// files that keep coming back stay remembered. Stored as state/seen/<YYYYMMDD>.txt, one MD5 per line,
+// by UTC day. A day's file is written once that day and then left alone (a file seen again is added
+// to the newer day; the newest day wins when loading), so old days never need uploading again, and
+// each file stays far below GitHub's per-file limit. Whole days are dropped after
+// CONFIG.seenRetentionDays, or oldest first if there are more than CONFIG.maxSeen files.
+const dayOf = t => new Date(t).toISOString().slice(0, 10).replace(/-/g, '');
+function loadSeen() {
+    const m = new Map(), dir = statePath('seen');
+    if (fs.existsSync(dir)) {
+        for (const f of fs.readdirSync(dir).filter(n => /^\d{8}\.txt$/.test(n)).sort()) {
+            const t = Date.UTC(+f.slice(0, 4), +f.slice(4, 6) - 1, +f.slice(6, 8));
+            for (const md5 of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) if (md5) m.set(md5, t);
+        }
+    } else {
+        for (const [k, t] of Object.entries(readJson(statePath('seen.json'), {}))) m.set(k, t); // older format
+    }
+    return m;
+}
+function saveSeen() {
+    const dir = statePath('seen'), today = dayOf(NOW), byNum = new Map();
+    for (const [md5, t] of seen) {
+        const k = Math.floor(t / 86400e3); // day number: cheaper than formatting millions of dates
+        (byNum.get(k) || byNum.set(k, []).get(k)).push(md5);
+    }
+    const days = new Map([...byNum].map(([k, list]) => [dayOf(k * 86400e3), list]));
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(dir)) if (!days.has(f.slice(0, 8))) fs.rmSync(path.join(dir, f));
+    for (const [d, list] of days) {
+        const file = path.join(dir, d + '.txt');
+        // Today's file is rewritten every run; earlier days only when first written (format change).
+        if (d === today || !fs.existsSync(file)) fs.writeFileSync(file, list.sort().join('\n') + '\n');
+    }
+    fs.rmSync(statePath('seen.json'), { force: true });
+}
+// How long ago exact reposts were last seen, for the trend history: shows whether a longer memory
+// would save downloads.
+const REPOST_AGE_BUCKETS = [[1, '<1d'], [3, '1-3d'], [7, '3-7d'], [14, '7-14d'], [30, '14-30d'], [Infinity, '30d+']];
+const repostAge = {};
+function noteRepostAge(t) {
+    const days = (NOW - t) / 86400e3;
+    const k = REPOST_AGE_BUCKETS.find(([max]) => days < max)[1];
+    repostAge[k] = (repostAge[k] || 0) + 1;
+}
 
 function loadHashes(file) {
     if (!fs.existsSync(file)) return [];
@@ -290,9 +335,10 @@ async function scanBoard(board) {
     const queued = new Map(queue.map(q => [q.md5, q]));
     for (const item of counts.values()) {
         inc(board, 'files');
-        if (seen[item.md5]) { inc(board, 'seen'); continue; }
+        const lastSeen = seen.get(item.md5);
+        if (lastSeen) { inc(board, 'seen'); noteRepostAge(lastSeen); seen.set(item.md5, NOW); continue; }
         if (decisions.md5s.has(item.md5) || negMd5[item.md5]) {
-            seen[item.md5] = NOW;
+            seen.set(item.md5, NOW);
             st.skippedByMd5 = (st.skippedByMd5 || 0) + 1; metrics.skippedByMd5 = (metrics.skippedByMd5 || 0) + 1;
             inc(board, 'md5');
             continue;
@@ -418,9 +464,9 @@ async function buildBatch(page) {
         const chunk = [];
         while (pos < queue.length && chunk.length < CHUNK) {
             const q = queue[pos++];
-            if (trialFull(q)) { seen[q.md5] = NOW; trialDropped++; inc(q.board, 'trialDrop'); continue; }
+            if (trialFull(q)) { seen.set(q.md5, NOW); trialDropped++; inc(q.board, 'trialDrop'); continue; }
             if (!isCatalog(q) && capped >= cap) { remaining.push(q); continue; }
-            if (deadThreads.has(threadKey(q))) { seen[q.md5] = NOW; deadSkipped++; inc(q.board, 'dead'); continue; }
+            if (deadThreads.has(threadKey(q))) { seen.set(q.md5, NOW); deadSkipped++; inc(q.board, 'dead'); continue; }
             chunk.push(q);
         }
         const results = await pool(chunk, fetchAndHash, IMG_CONCURRENCY);
@@ -428,7 +474,7 @@ async function buildBatch(page) {
             const q = chunk[k], r = results[k];
             if (!isCatalog(q) && capped >= cap && !r.failed && !r.dead) { remaining.push(q); continue; }
             if (r.retry) { retried++; inc(q.board, 'retry'); remaining.push(q); continue; }
-            seen[q.md5] = NOW;
+            seen.set(q.md5, NOW);
             if (r.dead) { deadSkipped++; inc(q.board, 'dead'); continue; }
             if (r.failed) { failed++; inc(q.board, 'failed'); continue; }
             const st = stats[q.board];
@@ -445,7 +491,7 @@ async function buildBatch(page) {
         }
     }
     // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
-    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen[q.md5] = NOW; trialDropped++; inc(q.board, 'trialDrop'); return false; });
+    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen.set(q.md5, NOW); trialDropped++; inc(q.board, 'trialDrop'); return false; });
     Object.assign(metrics, { failed, retried, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
@@ -522,12 +568,16 @@ function applyReviews() {
 
 function pruneSeen() {
     const cutoff = NOW - CONFIG.seenRetentionDays * 86400e3;
-    for (const [k, t] of Object.entries(seen)) if (t < cutoff) delete seen[k];
-    const maxSeen = CONFIG.maxSeen || 800000;
-    const keys = Object.keys(seen);
-    if (keys.length > maxSeen) {
-        keys.sort((a, b) => seen[a] - seen[b]);
-        for (const k of keys.slice(0, keys.length - maxSeen)) delete seen[k];
+    for (const [k, t] of seen) if (t < cutoff) seen.delete(k);
+    // Count cap, a safety net only: whole days go, least recently seen first.
+    const maxSeen = CONFIG.maxSeen || 6000000;
+    if (seen.size > maxSeen) {
+        const perDay = new Map(), day = t => Math.floor(t / 86400e3);
+        for (const t of seen.values()) perDay.set(day(t), (perDay.get(day(t)) || 0) + 1);
+        let left = seen.size;
+        const drop = new Set();
+        for (const d of [...perDay.keys()].sort((a, b) => a - b)) { if (left <= maxSeen) break; drop.add(d); left -= perDay.get(d); }
+        for (const [k, t] of seen) if (drop.has(day(t))) seen.delete(k);
     }
     for (const [k, t] of Object.entries(cleared)) if (t < cutoff) delete cleared[k];
     const nCutoff = NOW - (CONFIG.negRetentionDays || 60) * 86400e3;
@@ -547,7 +597,8 @@ function historyLine(r, boards) {
     return {
         t: r.at, batch: r.batch ? r.batch.id : null, queue: r.queued, seen: r.seen,
         jobSec: r.jobSecondsSoFar, scanSec: p.scanBoards, hashSec: p.hashAndSheets,
-        api: r.apiRequests, img: r.imgRequests, imgBytes: r.imgBytes, ...(boards ? { boards } : {}),
+        api: r.apiRequests, img: r.imgRequests, imgBytes: r.imgBytes, ...(r.repostAge ? { repostAge: r.repostAge } : {}),
+        ...(boards ? { boards } : {}),
     };
 }
 function writeHistory(stats) {
@@ -606,7 +657,7 @@ async function main() {
 
     pruneSeen();
     writeJson(statePath('threads.json'), threadsState);
-    writeJson(statePath('seen.json'), seen);
+    saveSeen();
     writeJson(statePath('cleared.json'), cleared);
     writeJson(statePath('negmd5.json'), negMd5);
     writeJson(statePath('queue.json'), queue);
@@ -625,10 +676,10 @@ async function main() {
         }];
     }));
     stats._lastRun = {
-        at: new Date(NOW).toISOString(), batch, queued: queue.length, seen: Object.keys(seen).length,
+        at: new Date(NOW).toISOString(), batch, queued: queue.length, seen: seen.size,
         collectorSeconds: Math.round((Date.now() - NOW) / 1000),
         jobSecondsSoFar: jobStart ? Math.round((Date.now() - jobStart) / 1000) : null,
-        ...metrics,
+        ...metrics, repostAge,
     };
     writeHistory(stats);
     (stats._history ||= []).push(stats._lastRun);
