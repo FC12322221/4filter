@@ -79,7 +79,7 @@ CLASSIFIER_CACHE = os.environ.get('CLASSIFIER_CACHE', os.path.expanduser('~/.cac
 _trained = {}
 
 
-def trained_classifier(X, y, cfg):
+def trained_classifier(X, y, cfg, data_fp):
     """The classifier and its cut-off for this training set, trained only when the set has changed.
 
     Cross-validating and fitting takes minutes and grows with the training set, but the set only
@@ -90,11 +90,9 @@ def trained_classifier(X, y, cfg):
     """
     import sklearn
     name, catch = cfg.get('classifier', 'logreg'), cfg.get('catchRate', 0.98)
-    h = hashlib.sha256()
-    for part in (np.ascontiguousarray(X, np.float32).tobytes(), np.asarray(y, np.int8).tobytes(),
-                 json.dumps([name, catch, sklearn.__version__]).encode()):
-        h.update(part)
-    fp = h.hexdigest()
+    # data_fp: digest of the stored training rows (common.load_training), identical on any machine;
+    # hashing the decoded float vectors isn't, since they can differ in the last bit between CPUs.
+    fp = hashlib.sha256(json.dumps([data_fp, len(y), name, catch, sklearn.__version__]).encode()).hexdigest()
     if fp in _trained:
         return (*_trained[fp], True)
     meta_path = os.path.join(CLASSIFIER_CACHE, 'meta.json')
@@ -282,19 +280,20 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
     for it, v in zip(items, E):
         it['emb'], it['embScale'] = quantize(v)
 
-    X, y = load_training(root, data_dir, cfg.get('embeddingModel', 'mobileclip_s0'))
+    X, y, data_fp = load_training(root, data_dir, cfg.get('embeddingModel', 'mobileclip_s0'), fingerprint=True)
     real_pos = int(y.sum())
     if real_pos < cfg.get('bootstrapUntilPositives', 300):
         bx, by = bootstrap_set(data_dir, training_branch, session)
         if len(by):
             X, y = np.concatenate([X, bx]), np.concatenate([y, by])
+            data_fp += f'+bootstrap{len(by)}'
 
     info = {'embeddingModel': cfg.get('embeddingModel', 'mobileclip_s0'),
             'trainingPositives': int(y.sum()), 'trainingNegatives': int((y == 0).sum()),
             'realPositives': real_pos, 'images': len(items)}
     keep = items
     if y.sum() >= cfg.get('minTrainingPositives', 50) and (y == 0).sum() >= cfg.get('minTrainingNegatives', 200):
-        clf, thr, cleared_share, reused = trained_classifier(X, y, cfg)
+        clf, thr, cleared_share, reused = trained_classifier(X, y, cfg, data_fp)
         info['classifierReused'] = reused
         scores = clf.predict_proba(E)[:, 1]
         rng = random.Random(bid)

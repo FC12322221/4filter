@@ -1,5 +1,6 @@
 """Shared helpers for the pre-sorting model: compact vector storage and the labelled training set."""
 import base64
+import hashlib
 import glob
 import json
 import os
@@ -57,10 +58,15 @@ def row_vector(r, model):
     return dequantize(*x) if x else None
 
 
-def load_training(root, data_dir, model='mobileclip_s0'):
-    """Rows from reviewed batches, with the owner's decisions overriding the reviewer's."""
+def load_training(root, data_dir, model='mobileclip_s0', fingerprint=False):
+    """Rows from reviewed batches, with the owner's decisions overriding the reviewer's.
+
+    With fingerprint=True, also returns a digest of exactly the stored rows and labels used. It's
+    taken from the stored (quantized) data, not the decoded vectors, so it is the same on any machine.
+    """
     overrides = feedback_labels(root)
     X, y = [], []
+    digest = hashlib.sha256()
     path = training_path(data_dir)
     if os.path.exists(path):
         for line in open(path):
@@ -71,9 +77,14 @@ def load_training(root, data_dir, model='mobileclip_s0'):
                 continue
             X.append(v)
             y.append(int(label))
+            if fingerprint:
+                stored = [r['q'], r['s']] if r.get('m', 'mobileclip_s0') == model else r['x'][model]
+                digest.update(json.dumps([r['id'], stored, int(label)]).encode())
     if not X:
-        return np.zeros((0, 512), np.float32), np.zeros(0, int)
-    return np.stack(X), np.array(y)
+        X, y = np.zeros((0, 512), np.float32), np.zeros(0, int)
+    else:
+        X, y = np.stack(X), np.array(y)
+    return (X, y, digest.hexdigest()) if fingerprint else (X, y)
 
 
 CLASSIFIERS = ('logreg', 'logreg_strong', 'logreg_weak', 'svm_rbf', 'mlp', 'knn')
