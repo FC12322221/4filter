@@ -133,6 +133,31 @@ def lay_out(keep, thumbs, bdir, cfg, bid):
     return keep, dups, sheets
 
 
+def add_to_history(data_dir, bid, info, keep):
+    """Add the model's numbers to this run's line in state/history.jsonl (written by collect.mjs)."""
+    path = os.path.join(data_dir, 'state', 'history.jsonl')
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        lines = f.read().splitlines()
+    for i in range(len(lines) - 1, max(-1, len(lines) - 4), -1):  # this run's line is the last one
+        line = json.loads(lines[i])
+        if line.get('batch') != bid:
+            continue
+        by_board = {}
+        for it in keep:
+            k = by_board.setdefault(it.get('board', '?'), [0, 0])  # [kept by the model, kept as checks]
+            k[1 if it.get('audit') else 0] += 1
+        line['model'] = {k: info[k] for k in ('images', 'autoCleared', 'audited', 'kept', 'threshold',
+                                              'nearKnown95', 'nearKnown95Kept') if k in info}
+        line['model'].update(positives=info.get('trainingPositives'), negatives=info.get('trainingNegatives'),
+                             keptByBoard=by_board)
+        lines[i] = json.dumps(line, separators=(',', ':'))
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        return
+
+
 def main(root, data_dir, thumbs_dir, training_branch=None):
     # Score every batch that hasn't been scored yet and hasn't been reviewed (normally just the new one).
     batches_dir = os.path.join(data_dir, 'batches')
@@ -209,6 +234,15 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             else:
                 cleared += 1
         keep.sort(key=lambda it: -it['score'])
+        # Trend measure: how close each image is to a pepe/wojak already labelled (cosine of the
+        # embeddings). At 0.95 or more it's almost always the same picture re-cropped or re-encoded, which
+        # the 16x16 hash missed; record_review.mjs counts those among the flagged images.
+        pos = X[y == 1]
+        near = (E @ pos.T).max(axis=1) if len(pos) else np.zeros(len(items))
+        for it, v in zip(items, near):
+            it['nearPos'] = round(float(v), 3)
+        info['nearKnown95'] = int((near >= 0.95).sum())
+        info['nearKnown95Kept'] = sum(1 for it in keep if it['nearPos'] >= 0.95 and not it.get('audit'))
         # Confident non-matches (far below the cut-off, not kept as checks): remember their MD5s so
         # the collector skips exact reposts without downloading them (expires after negRetentionDays).
         neg_max = cfg.get('negMaxScore', 0.02)
@@ -260,6 +294,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
         json.dump(manifest, f)
 
     batch.update({'count': len(keep), 'sheets': len(sheets)})
+    add_to_history(data_dir, bid, info, keep)
     info['batch'] = bid
     stats['_model'] = info
     hist = stats.setdefault('_modelHistory', [])

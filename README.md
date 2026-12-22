@@ -31,7 +31,10 @@ Hashes, embeddings, board/thread numbers and review decisions are stored in the 
   images per run reach review) until it's added to `boards` or to `excludeBoards`. Adult boards are
   never added automatically. Board scanning stops after `scanBudgetMinutes` and resumes next run.
 - `data/filters.txt`: accepted hashes. `candidates/`, `reviews/`, `feedback/`: one file per batch.
-- `data` branch (overwritten every run): collector state and unreviewed batches.
+- `data` branch (overwritten every run): collector state and unreviewed batches. `state/history.jsonl`
+  keeps one line per run (per-board counts and the model's numbers) for about a year, so trends survive
+  the branch being overwritten. `DATA_DIR=data-branch node trend_report.mjs [--week] [--board pol]`
+  shows whether exact reposts, near-copies and review work are changing over time.
 - `training` branch: starter labels for the classifier (images encrypted).
 
 ## License

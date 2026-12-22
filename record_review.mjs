@@ -37,8 +37,18 @@ if (overlap.length) { console.error('both flagged and unsure:', overlap.join(','
 
 fs.mkdirSync(path.join(ROOT, 'reviews'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'candidates'), { recursive: true });
+// Trend numbers (trend_report.mjs): how many images were random checks on the model ("audit") and
+// how many of those were flagged, and how many flagged images were near-identical to a pepe/wojak
+// labelled before (nearPos, the embedding similarity model/score.py stored): reposts the hash missed.
+const isFlagged = it => flagged.includes(it.n);
+const trend = {
+    audits: manifest.items.filter(it => it.audit).length,
+    auditFlagged: manifest.items.filter(it => it.audit && isFlagged(it)).length,
+    ...(manifest.items.some(it => it.nearPos != null)
+        ? { flaggedNearKnown: manifest.items.filter(it => isFlagged(it) && it.nearPos >= 0.95).length } : {}),
+};
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
-    batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(),
+    batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
     ...(dupAnswers.length ? { dupAnswers } : {}),
 }, null, 1));
 const candidates = [...flagged, ...unsure].map(n => {

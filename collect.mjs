@@ -130,6 +130,14 @@ function matchesCleared(w) {
 
 let lastApi = 0, lastImg = 0;
 const metrics = { apiRequests: 0, api304: 0, imgRequests: 0, imgBytes: 0, phases: {} };
+// Per-board counts for this run only, appended to state/history.jsonl (see writeHistory) so trends
+// over weeks can be seen. Keys: posts (image posts read), files (distinct files among them),
+// seen (exact reposts of a file handled before), md5 (exact reposts of a decided or confidently
+// cleared file), inQueue (already waiting), queued (new files), trialDrop, dead, failed, retry,
+// known (near-copy of a filtered image), rejected, cleared (near-copy of a passed-over image),
+// toModel (sent to the model), merged (near-duplicates merged within the batch).
+const runBoards = {};
+const inc = (board, key, n = 1) => { const b = runBoards[board] ||= {}; b[key] = (b[key] || 0) + n; };
 const phase = (name, t0) => { metrics.phases[name] = Math.round((Date.now() - t0) / 100) / 10; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Requests of one kind take turns through a chain, so parallel callers still respect the gap.
@@ -231,6 +239,7 @@ async function scanBoard(board) {
     const addPost = (p, no) => {
         if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) return;
         st.postsWithImages++;
+        inc(board, 'posts');
         const isOp = p.resto === 0;
         const c = counts.get(p.md5);
         if (c) { c.count++; if (isOp) c.op = true; }
@@ -270,16 +279,19 @@ async function scanBoard(board) {
 
     const queued = new Map(queue.map(q => [q.md5, q]));
     for (const item of counts.values()) {
-        if (seen[item.md5]) continue;
+        inc(board, 'files');
+        if (seen[item.md5]) { inc(board, 'seen'); continue; }
         if (decisions.md5s.has(item.md5) || negMd5[item.md5]) {
             seen[item.md5] = NOW;
             st.skippedByMd5 = (st.skippedByMd5 || 0) + 1; metrics.skippedByMd5 = (metrics.skippedByMd5 || 0) + 1;
+            inc(board, 'md5');
             continue;
         }
         const q = queued.get(item.md5);
-        if (q) { q.count += item.count; if (item.op) q.op = true; continue; }
+        if (q) { q.count += item.count; if (item.op) q.op = true; inc(board, 'inQueue'); continue; }
         queue.push({ ...item, t: NOW });
         st.queued++;
+        inc(board, 'queued');
     }
     (st.recentNew = recent).push(st.queued - queuedBefore);
     st.recentNew = st.recentNew.slice(-10);
@@ -396,33 +408,34 @@ async function buildBatch(page) {
         const chunk = [];
         while (pos < queue.length && chunk.length < CHUNK) {
             const q = queue[pos++];
-            if (trialFull(q)) { seen[q.md5] = NOW; trialDropped++; continue; }
+            if (trialFull(q)) { seen[q.md5] = NOW; trialDropped++; inc(q.board, 'trialDrop'); continue; }
             if (!isCatalog(q) && capped >= cap) { remaining.push(q); continue; }
-            if (deadThreads.has(threadKey(q))) { seen[q.md5] = NOW; deadSkipped++; continue; }
+            if (deadThreads.has(threadKey(q))) { seen[q.md5] = NOW; deadSkipped++; inc(q.board, 'dead'); continue; }
             chunk.push(q);
         }
         const results = await pool(chunk, fetchAndHash, IMG_CONCURRENCY);
         for (let k = 0; k < chunk.length; k++) {
             const q = chunk[k], r = results[k];
             if (!isCatalog(q) && capped >= cap && !r.failed && !r.dead) { remaining.push(q); continue; }
-            if (r.retry) { retried++; remaining.push(q); continue; }
+            if (r.retry) { retried++; inc(q.board, 'retry'); remaining.push(q); continue; }
             seen[q.md5] = NOW;
-            if (r.dead) { deadSkipped++; continue; }
-            if (r.failed) { failed++; continue; }
+            if (r.dead) { deadSkipped++; inc(q.board, 'dead'); continue; }
+            if (r.failed) { failed++; inc(q.board, 'failed'); continue; }
             const st = stats[q.board];
             const w = hexToWords(r.res.hash);
-            if (matchesKnown(w)) { skippedKnown++; if (st) st.alreadyFiltered++; continue; }
-            if (matchesRejected(w)) { skippedRejected++; if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
-            if (matchesCleared(w)) { skippedCleared++; if (st) st.previouslyCleared = (st.previouslyCleared || 0) + 1; continue; }
-            if (trialFull(q)) { trialDropped++; continue; }
+            if (matchesKnown(w)) { skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++; continue; }
+            if (matchesRejected(w)) { skippedRejected++; inc(q.board, 'rejected'); if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
+            if (matchesCleared(w)) { skippedCleared++; inc(q.board, 'cleared'); if (st) st.previouslyCleared = (st.previouslyCleared || 0) + 1; continue; }
+            if (trialFull(q)) { trialDropped++; inc(q.board, 'trialDrop'); continue; }
             if (st) st.newImages++;
+            inc(q.board, 'toModel');
             if (!isCatalog(q)) capped++;
             if (TRIAL.has(q.board)) trialTaken[q.board] = (trialTaken[q.board] || 0) + 1;
             items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl });
         }
     }
     // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
-    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen[q.md5] = NOW; trialDropped++; return false; });
+    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen[q.md5] = NOW; trialDropped++; inc(q.board, 'trialDrop'); return false; });
     Object.assign(metrics, { failed, retried, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
@@ -432,7 +445,7 @@ async function buildBatch(page) {
         const wf = flipWords(w);
         const rep = reps.find(r => distance(w, r.w, CONFIG.hammingDistance) <= CONFIG.hammingDistance
             || distance(wf, r.w, CONFIG.hammingDistance) <= CONFIG.hammingDistance);
-        if (rep) { rep.item.count += it.count; rep.item.alsoMd5.push(it.md5); }
+        if (rep) { rep.item.count += it.count; rep.item.alsoMd5.push(it.md5); inc(it.board, 'merged'); }
         else reps.push({ w, item: { ...it, alsoMd5: [] } });
     }
     const chosen = reps.map(r => r.item);
@@ -513,6 +526,38 @@ function pruneSeen() {
     queue = queue.filter(q => q.t >= qCutoff);
 }
 
+/* ------------------------------------------------------------------ trend history */
+
+// state/history.jsonl: one compact line per run, kept for CONFIG.historyMaxRuns runs (default 9000,
+// about a year of hourly runs, a few MB). Unlike stats._history it isn't cut to 60, so trends over
+// weeks stay visible even though the data branch itself keeps no git history. model/score.py adds
+// the model's numbers to the same line; trend_report.mjs reads it.
+function historyLine(r, boards) {
+    const p = r.phases || {};
+    return {
+        t: r.at, batch: r.batch ? r.batch.id : null, queue: r.queued, seen: r.seen,
+        jobSec: r.jobSecondsSoFar, scanSec: p.scanBoards, hashSec: p.hashAndSheets,
+        api: r.apiRequests, img: r.imgRequests, imgBytes: r.imgBytes, ...(boards ? { boards } : {}),
+    };
+}
+function writeHistory(stats) {
+    const file = statePath('history.jsonl');
+    let lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+    if (!lines.length) {
+        // First run with this file: seed it from the last 60 runs kept in stats.json (no per-board split).
+        const models = new Map((stats._modelHistory || []).map(m => [m.batch, m]));
+        lines = (stats._history || []).map(h => {
+            const line = historyLine(h);
+            const m = line.batch && models.get(line.batch);
+            if (m) line.model = { images: m.images, autoCleared: m.autoCleared, audited: m.audited, kept: m.kept, threshold: m.threshold, positives: m.trainingPositives, negatives: m.trainingNegatives };
+            return JSON.stringify(line);
+        });
+    }
+    lines.push(JSON.stringify(historyLine(stats._lastRun, runBoards)));
+    const max = CONFIG.historyMaxRuns || 9000;
+    fs.writeFileSync(file, lines.slice(-max).join('\n') + '\n');
+}
+
 /* ------------------------------------------------------------------ main */
 
 async function main() {
@@ -575,6 +620,7 @@ async function main() {
         jobSecondsSoFar: jobStart ? Math.round((Date.now() - jobStart) / 1000) : null,
         ...metrics,
     };
+    writeHistory(stats);
     (stats._history ||= []).push(stats._lastRun);
     stats._history = stats._history.slice(-60);
     writeJson(statePath('stats.json'), stats);
