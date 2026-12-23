@@ -105,6 +105,9 @@ Use "not sure" for genuine edge cases only.
 - (12-22 later) Owner rejected more off-template line drawings (big-toothed hugging figure, long-nosed grinning
   head, Santa-hat jowly face, shaded Santa-hat portrait), another Spurdo bear edit, a TMNT turtle, a yellow
   figure with a flag ball, an anime-face comparison meme and a Norway rage-comic strip: no wojak/pepe template.
+- (12-23) Owner rejected more rage-comic faces ("GENIUS" grin, laughing bald man, pointing "let me teach you"),
+  editorial caricatures with glasses, a crowned off-model green frog, a mecha-suited bear and an anime girl with a
+  tiny frog: same pattern as above, only the actual template faces count.
 
 ## Owner feedback
 
