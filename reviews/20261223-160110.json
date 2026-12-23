@@ -1,0 +1,65 @@
+{
+ "batch": "20261223-160110",
+ "reviewed": 50,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  11,
+  16,
+  17,
+  18,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  37,
+  44
+ ],
+ "unsure": [
+  8,
+  14
+ ],
+ "reviewedAt": "2026-12-23T23:42:05.531Z",
+ "audits": 5,
+ "auditFlagged": 0,
+ "flaggedNearKnown": 3,
+ "dupAnswers": [
+  {
+   "n": 19,
+   "layout": "normal",
+   "answer": "none",
+   "of": 45,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 23,
+   "layout": "normal",
+   "answer": "none",
+   "of": 51,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  },
+  {
+   "n": 48,
+   "layout": "dense",
+   "answer": "none",
+   "of": 22,
+   "ofLayout": "normal",
+   "ofAnswer": "none"
+  }
+ ]
+}

@@ -108,6 +108,8 @@ Use "not sure" for genuine edge cases only.
 - (12-23) Owner rejected more rage-comic faces ("GENIUS" grin, laughing bald man, pointing "let me teach you"),
   editorial caricatures with glasses, a crowned off-model green frog, a mecha-suited bear and an anime girl with a
   tiny frog: same pattern as above, only the actual template faces count.
+- (12-23 later) Owner rejected a bald jowly side-profile head in a red shirt, a pink blob lying in bed and a shaded
+  screaming soldier (both as unsure), and a rage-comic crying/screaming face: same pattern, not the template.
 
 ## Owner feedback
 
