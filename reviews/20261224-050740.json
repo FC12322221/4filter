@@ -1,0 +1,40 @@
+{
+ "batch": "20261224-050740",
+ "reviewed": 43,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  6,
+  16,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29
+ ],
+ "unsure": [
+  5,
+  10,
+  15,
+  39
+ ],
+ "reviewedAt": "2026-12-24T11:42:43.621Z",
+ "audits": 6,
+ "auditFlagged": 0,
+ "flaggedNearKnown": 1,
+ "dupAnswers": [
+  {
+   "n": 18,
+   "layout": "normal",
+   "answer": "none",
+   "of": 42,
+   "ofLayout": "dense",
+   "ofAnswer": "none"
+  }
+ ]
+}

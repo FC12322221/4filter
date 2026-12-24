@@ -110,6 +110,9 @@ Use "not sure" for genuine edge cases only.
   tiny frog: same pattern as above, only the actual template faces count.
 - (12-23 later) Owner rejected a bald jowly side-profile head in a red shirt, a pink blob lying in bed and a shaded
   screaming soldier (both as unsure), and a rage-comic crying/screaming face: same pattern, not the template.
+- (12-24) Owner rejected more off-model green frogs/lizards (bow-tie TV-show frog, pyjama frog by a Christmas tree,
+  laser-eyed green lizard, green-faced figures in political collages), MAGA-hat line caricatures, rage-comic faces,
+  a shaded "that means you're gay" portrait and photos with tiny green faces pasted on: not Pepe's face or the template.
 
 ## Owner feedback
 
