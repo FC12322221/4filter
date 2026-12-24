@@ -1,6 +1,6 @@
 # Review guide
 
-How to judge contact sheets for this list. Read this, then the latest `feedback/` files, before every review.
+How to judge contact sheets for this list. Read this before every review. Only the owner edits this guide.
 
 ## Goal
 
@@ -111,11 +111,13 @@ Use "not sure" for genuine edge cases only.
 - (12-23 later) Owner rejected a bald jowly side-profile head in a red shirt, a pink blob lying in bed and a shaded
   screaming soldier (both as unsure), and a rage-comic crying/screaming face: same pattern, not the template.
 
-## Owner feedback
+## Owner's earlier decisions
 
-Check the latest `feedback/` files for rejections, but only treat them as guidance once the owner
-has reviewed with full-size previews (batches after 2026-12-09). The first two batches were judged
-from tiny previews and their rejections are not reliable.
+`view_batch.mjs` ends by listing the tiles that are near-identical copies (embedding similarity of at
+least `ownerMatchMin`, default 0.95) of an image the owner already judged, as "said no" and "said yes".
+Give those tiles his answer: it overrides your own reading and everything above. It applies to that
+picture only, so don't carry it over to images that merely look alike. Judge every other tile by the
+definition above.
 
 ## Sheet layouts (A/B test)
 
