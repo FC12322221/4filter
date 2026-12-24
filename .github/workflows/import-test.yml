@@ -1,0 +1,66 @@
+name: import-test
+
+# One-off test: would importing outside pepe/wojak collections cut the review load?
+# Reads only. Writes only to the import-test branch (report + fingerprints, no images).
+# To undo completely: delete this file, tools/import_test/, and the import-test branch.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['tools/import_test/**', '.github/workflows/import-test.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-test
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Data branch (labels, passed-over hashes)
+        run: |
+          git fetch --depth=1 origin data
+          git worktree add data-branch FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet onnxruntime pillow numpy cryptography huggingface_hub
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/4filter
+          key: image-models-${{ hashFiles('model/embed.py', 'config.json') }}
+          restore-keys: image-models-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-firefox-${{ hashFiles('package.json') }}
+      - run: npx playwright install --with-deps firefox
+      - name: Download and thumbnail
+        run: python tools/import_test/prepare.py work
+      - name: Hash (collector's own code)
+        run: node tools/import_test/hash.mjs work
+      - name: Evaluate
+        env:
+          FILTER_KEY: ${{ secrets.FILTER_KEY }}
+        run: python tools/import_test/evaluate.py . data-branch work out
+      - name: Make sure nothing unencrypted is about to be published
+        run: node check_no_images.mjs out
+      - name: Publish (import-test branch only)
+        run: |
+          cd out
+          git init -q -b import-test
+          git config user.name "4filter-bot"
+          git config user.email "4filter-bot@users.noreply.github.com"
+          git add -A && git commit -q -m "import test $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" import-test:import-test
