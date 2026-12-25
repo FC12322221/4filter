@@ -26,7 +26,7 @@ line of the run summary so the owner can decide.
   scenery, pepe-headed objects (e.g. snail with pepe face), grids of pepes.
 - Wojak family drawn in the wojak style: classic wojak, crying/doomer/bloomer, soyjak, NPC, chud and
   "nothing ever happens" guy, pink wojak, wojak comics.
-- Bobo (the /biz/ bear template) and its edits. Bears in general are not a target.
+- Bobo (the /biz/ bear template) and its edits. Bears in general are not a target, and neither is Spurdo.
 - Size doesn't matter: flag the image if a pepe/wojak appears anywhere in it, even as one panel, a small
   portrait, a reaction inset or something in the corner.
 
