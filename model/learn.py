@@ -48,11 +48,19 @@ def main(root, data_dir):
         keep_n = cfg.get(key, default)
         if len(group) > keep_n:
             drop |= set(id(r) for r in group[:-keep_n])
-    # Comparison-model embeddings (~3 KB a row) only on the most recent rows: enough to compare models.
+    # Comparison-model embeddings (~0.7 KB each) only on the most recent rows: enough to compare models.
+    # Models in keepShadowModels are kept on every row that has them: mobileclip_s0 carries the whole
+    # labelled history (model/second_look.py and the browser model rely on it), and the rows labelled
+    # before mobileclip_b became the sorting model keep their mobileclip_b embeddings as training data.
     kept = [r for r in allrows if id(r) not in drop]
     shadow_keep = cfg.get('maxShadowRows', 8000)
+    always = set(cfg.get('keepShadowModels', []))
     for r in kept[:-shadow_keep] if len(kept) > shadow_keep else []:
-        r.pop('x', None)
+        x = {k: v for k, v in (r.get('x') or {}).items() if k in always}
+        if x:
+            r['x'] = x
+        else:
+            r.pop('x', None)
     with open(path, 'w') as f:
         for r in allrows:
             if id(r) not in drop:

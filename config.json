@@ -30,7 +30,7 @@
   "quietPolls": 3,
   "quietThreshold": 5,
   "quietIntervalHours": 24,
-  "catchRate": 0.98,
+  "catchRate": 0.99,
   "auditRate": 0.05,
   "auditMinRate": 0.005,
   "auditFullRateAtHits": 0.02,
@@ -40,12 +40,10 @@
   "minTrainingNegatives": 200,
   "bootstrapUntilPositives": 300,
   "maxTrainingNegatives": 10000,
-  "embeddingModel": "mobileclip_s0",
+  "embeddingModel": "mobileclip_b",
   "shadowModels": [
-    "mobileclip_s2",
-    "mobileclip_b",
-    "clip_b16",
-    "siglip_b16"
+    "mobileclip_s0",
+    "clip_b16"
   ],
   "trialAllWorksafe": true,
   "trialCapPerRun": 50,
@@ -64,5 +62,9 @@
   "maxNegMd5": 500000,
   "maxTrainingPositives": 20000,
   "maxTrainingUnsure": 2000,
-  "maxShadowRows": 8000
+  "maxShadowRows": 8000,
+  "keepShadowModels": [
+    "mobileclip_s0",
+    "mobileclip_b"
+  ]
 }

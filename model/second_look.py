@@ -105,13 +105,26 @@ def main(root, data_dir, bid, argv):
     flagged = {dup_of.get(n, n) for n in first_flagged}
     unsure = {dup_of.get(n, n) for n in first_unsure} - flagged
 
-    model = (manifest.get('model') or {}).get('embeddingModel', 'mobileclip_s0')
+    # Compare with the owner's decisions in mobileclip_s0 terms when the tiles carry it: every labelled
+    # row keeps that embedding, while the sorting model's covers only the rows labelled since it was
+    # adopted (and the last few thousand before).
+    sorting = (manifest.get('model') or {}).get('embeddingModel', 'mobileclip_s0')
+    model = 'mobileclip_s0' if any(sorting == 'mobileclip_s0' or 'mobileclip_s0' in (it.get('embx') or {})
+                                   for it in items.values()) else sorting
+
+    def vector(it):
+        if model == sorting:
+            return dequantize(it['emb'], it['embScale']) if 'emb' in it else None
+        e = (it.get('embx') or {}).get(model)
+        return dequantize(*e) if e else None
+
     ids, V, L = owner_set(root, data_dir, model)
     listed = []
     for n, it in sorted(items.items()):
-        if 'emb' not in it or not len(L):
+        v = vector(it)
+        if v is None or not len(L):
             continue
-        s = V @ dequantize(it['emb'], it['embScale'])
+        s = V @ v
         yi = int(np.argmax(np.where(L == 1, s, -2)))
         ni = int(np.argmax(np.where(L == 0, s, -2))) if (L == 0).any() else None
         ys, ns = float(s[yi]), (float(s[ni]) if ni is not None else -1.0)
