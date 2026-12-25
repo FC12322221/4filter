@@ -94,8 +94,8 @@ await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 // Asynchronous, so this process can keep answering the collector's requests.
-const run = label => new Promise((resolve, reject) => {
-    execFile('node', ['collect.mjs'], { cwd: WORK, encoding: 'utf8', env: { ...process.env,
+const run = (label, extraEnv = {}) => new Promise((resolve, reject) => {
+    execFile('node', ['collect.mjs'], { cwd: WORK, encoding: 'utf8', env: { ...process.env, ...extraEnv,
         DATA_DIR: DATA, BROWSER: 'chromium', FOURCHAN_API: `${base}/api`, FOURCHAN_IMG: `${base}/img`,
         API_GAP_MS: '0', IMG_GAP_MS: '0', FILTER_KEY: 'test-passphrase' } }, (err, out, errOut) => {
         fs.writeFileSync(path.join(WORK, `log-${label}.txt`), out + (errOut || ''));
@@ -153,6 +153,8 @@ check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === s
 }
 
 // Run 6: your decisions in the browser count, and the whole list is published as lists/hashes.txt.
+const exThread = addThread('est', 3);                       // something new, so the run makes a batch
+const exTim = boards.est.threads.get(exThread)[1].tim;      // an image you × in the browser
 {
     const H = c => c.repeat(64);
     fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n`);
@@ -167,13 +169,20 @@ check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === s
         { md5: 'man-2==', hash: H('e'), label: 1, kind: 'manual', at: '2026-12-24' }] }));
     fs.writeFileSync(path.join(WORK, 'feedback/live-20261225.json'), JSON.stringify({ live: true, decisions: [
         { md5: 'man-2==', hash: null, label: null, at: '2026-12-25' },                       // ...then undone (names only the file)
-        { md5: null, hash: H('b'), label: 1, kind: 'manual', at: '2026-12-25' }] }));         // filtered after all, despite the review
-    const out = await run('6');
+        { md5: null, hash: H('b'), label: 1, kind: 'manual', at: '2026-12-25' },          // filtered after all, despite the review
+        { md5: 'thumb-yes==', hash: H('f'), label: 1, kind: 'manual', at: '2026-12-25', board: 'est', tim: exTim },  // names its thumbnail
+        { md5: 'thumb-gone==', hash: H('9'), label: 0, kind: 'unfilter', at: '2026-12-25', board: 'est', tim: 999 }] })); // file gone (404)
+    const out = await run('6', { THUMBS_DIR: path.join(WORK, 'thumbs') });
     const listFile = path.join(DATA, 'lists/hashes.txt');
     const got = fs.existsSync(listFile) ? fs.readFileSync(listFile, 'utf8') : null;
-    const want = [H('1'), H('a'), H('b'), H('c')].sort().join('\n') + '\n';
+    const want = [H('1'), H('a'), H('b'), H('c'), H('f')].sort().join('\n') + '\n';
     check(got === want, `lists/hashes.txt = filters.txt + accepted + browser "filter it", minus "don't" and undone (${got === null ? 'missing' : got.split('\n').filter(Boolean).length + ' hashes'})`);
-    check(/2 filtered in the browser/.test(out) && /\(2 in the browser\)/.test(out), 'the run counts the browser decisions (2 filter it, 2 don\'t)');
+    check(/3 filtered in the browser/.test(out) && /\(3 in the browser\)/.test(out), 'the run counts the browser decisions (3 filter it, 3 don\'t)');
+    const st = JSON.parse(fs.readFileSync(path.join(DATA, 'state/owner_examples.json'), 'utf8'));
+    const newest = batches().sort().pop(), man = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', newest, 'manifest.json'), 'utf8'));
+    const thumb = path.join(WORK, 'thumbs', newest, 'owner-1.jpg');
+    check(st['thumb-yes=='] === 'fetched' && st['thumb-gone=='] === 'gone' && man.owner?.length === 1 && man.owner[0].key === 'thumb-yes==' && man.owner[0].label === 1 && fs.existsSync(thumb),
+        'the image you × was fetched for training (in the batch, not for review), the one 4chan no longer has was dropped');
     await run('7');
     check(fs.readFileSync(listFile, 'utf8') === want, 'a second run writes the same list, byte for byte');
 }

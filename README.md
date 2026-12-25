@@ -13,7 +13,9 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
   the decisions in `feedback/` retrain the classifier.
 - What you do on the page (the hide button, un-filter and Remove hash in the corner pop-up, list edits)
   is saved as `feedback/live-<day>.json` (MD5 and hash, the day but not the time) and counts like a
-  review decision. `tools/userscript_test/` runs the userscript end to end in Chromium with stand-ins for
+  review decision. For the hide button and un-filter it also names the thumbnail (board and file
+  number): the collector fetches it, `model/score.py` embeds it, and it becomes a training row labelled
+  with your decision. `tools/userscript_test/` runs the userscript end to end in Chromium with stand-ins for
   4chan and GitHub.
 
 ## Encryption

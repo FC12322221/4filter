@@ -44,7 +44,8 @@
   "shadowModels": [
     "mobileclip_s0",
     "clip_b16",
-    "mobileclip_b_pad"
+    "mobileclip_b_pad",
+    "clip_l14"
   ],
   "trialAllWorksafe": true,
   "trialCapPerRun": 50,

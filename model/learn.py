@@ -44,10 +44,17 @@ def main(root, data_dir):
             rows.append(row)
         learned.add(bid)
 
+    # Images the owner × or un-filtered in the browser, embedded by score.py (labelled by his decision).
+    owner_path = os.path.join(data_dir, 'state', 'owner_rows.jsonl')
+    if os.path.exists(owner_path):
+        rows += [json.loads(line) for line in open(owner_path) if line.strip()]
+
     path = training_path(data_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     old = [json.loads(line) for line in open(path)] if os.path.exists(path) else []
-    allrows = old + rows
+    rows = list({r['id']: r for r in rows if r['id'].startswith('live-')}.values()) + [r for r in rows if not r['id'].startswith('live-')]
+    new_ids = {r['id'] for r in rows if r['id'].startswith('live-')}
+    allrows = [r for r in old if r['id'] not in new_ids] + rows  # an image decided again: the newest row
     # Keep only the most recent rows of each kind, so the file stays below GitHub's 100 MB limit (a
     # file over it would make the data branch push fail). Rows the owner decided are never dropped:
     # they are the most reliable labels, and the ones that correct the reviewer. The caps count each
@@ -89,6 +96,8 @@ def main(root, data_dir):
                 f.write(json.dumps(r) + '\n')
     with open(learned_path, 'w') as f:
         json.dump(sorted(learned)[-500:], f)
+    if os.path.exists(owner_path):
+        os.remove(owner_path)  # now in the training rows
     print(f'learn: {len(rows)} new training rows from reviewed batches; {len(allrows) - len(drop)} total')
 
 

@@ -33,10 +33,33 @@ def load_config(root):
     return read_json(os.path.join(root, 'config.json'), {})
 
 
-def feedback_labels(root):
-    """Owner's decisions from the browser review screen: candidate id -> 1 (accepted) / 0 (rejected)."""
+def browser_labels(root):
+    """The owner's latest decision per image in the browser (feedback/live-<day>.json: the hide button,
+    un-filter, Remove hash): 'live-' + (md5 or hash) -> 1 / 0; an undo (label null) removes it."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(root, 'feedback', 'live-*.json'))):
+        for i, d in enumerate((read_json(path, {}) or {}).get('decisions', [])):
+            if isinstance(d, dict):
+                found.append((str(d.get('at') or ''), path, i, d))
     labels = {}
+    for _, _, _, d in sorted(found, key=lambda x: x[:3]):
+        key = d.get('md5') or (d.get('hash') or '').lower() or None
+        if not key:
+            continue
+        if d.get('label') in (0, 1):
+            labels['live-' + key] = int(d['label'])
+        else:
+            labels.pop('live-' + key, None)
+    return labels
+
+
+def feedback_labels(root):
+    """Owner's decisions: candidate id -> 1 (accepted) / 0 (rejected) from the review screen, and
+    'live-<md5 or hash>' -> his latest decision in the browser (see browser_labels)."""
+    labels = browser_labels(root)
     for path in sorted(glob.glob(os.path.join(root, 'feedback', '*.json'))):
+        if os.path.basename(path).startswith('live-'):
+            continue
         fb = read_json(path, {})
         for cid in fb.get('accepted', []):
             labels[cid] = 1

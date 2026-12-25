@@ -23,6 +23,8 @@ MODELS = {
     'mobileclip_s2': (HF.format('mobileclip_s2'), 256, None, None),
     'mobileclip_b': (HF.format('mobileclip_b'), 224, None, None),
     'clip_b16': (HF.format('clip-vit-base-patch16'), 224, CLIP_MEAN, CLIP_STD),
+    # About 4x the size and time of the B models (1.2 GB): a shadow first, to see whether it's worth it.
+    'clip_l14': (HF.format('clip-vit-large-patch14'), 224, CLIP_MEAN, CLIP_STD),
     'siglip_b16': (HF.format('siglip-base-patch16-224'), 224, (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
 }
 # Variants: one of the encoders above, fed differently. "pad" fits the whole thumbnail inside the square

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.6.0
+// @version      2.7.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -693,7 +693,7 @@ function unfilterByIndex(idx, removeHash = false) {
         rememberRemovedHashes([item.matchedStoredHash]);
         recordDecision({ hash: item.matchedStoredHash, label: 0, kind: "removehash" });
     }
-    recordDecision({ md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"), label: 0, kind: "unfilter" });
+    recordDecision({ md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"), label: 0, kind: "unfilter", img: item.img });
     if (item.post) showPost(item.post, true);
 
     // Other stored hashes may still be close enough to match this image, which used to hide it again
@@ -755,7 +755,7 @@ function hideButtonDoubleClick(post) {
     const md5hash = md5Of(img), key = imageKey(img);
 
     const done = hidePost(aHash, post, true);
-    const liveKeyRecorded = recordDecision({ md5: md5hash, hash: aHash, label: 1, kind: "manual" });
+    const liveKeyRecorded = recordDecision({ md5: md5hash, hash: aHash, label: 1, kind: "manual", img });
     unRemoveHash(aHash);
     const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false, liveKey: liveKeyRecorded };
 
@@ -962,16 +962,21 @@ function edit4chanXFilter(transformLines) {
 // ------------------------------------------------------------------ your decisions
 // What you do on the page is saved to the repo (feedback/live-<day>.json) with the next save, about 20 s
 // later: the collector counts it (a hash you filtered with × is on the list, and copies of it aren't sent
-// for review; one you un-filtered or took off isn't), and your other browsers pick the list up.
+// for review; one you un-filtered or took off isn't), your other browsers pick the list up, and the
+// model trains on the images you × or un-filter (the collector fetches them by board and file number).
 // kind: "manual" (the hide button), "unfilter" (shown again from the corner pop-up), "removehash" (a
 // stored hash taken off the list). Decisions carry the day only, not the time (the repo is public).
 const liveKey = (md5, hash) => md5 || hash;
 const liveDay = () => new Date().toISOString().slice(0, 10);
-function recordDecision({ md5 = null, hash = null, label, kind }) {
+// With `img`, the decision also names the thumbnail (board and file number), so the collector can fetch
+// it and the model can learn from your answer on that image.
+function recordDecision({ md5 = null, hash = null, label, kind, img = null }) {
     hash = typeof hash === "string" && HASH_RE.test(hash) ? hash.toLowerCase() : null;
     const key = liveKey(md5, hash);
     if (!key) return null;
     const decision = { md5, hash, label, kind, at: liveDay() };
+    const t = img && (thumbUrl(img) || "").match(/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
+    if (t) Object.assign(decision, { board: t[1], tim: Number(t[2]) });
     updateStoredList("liveDecisions", l => l.filter(d => liveKey(d.md5, d.hash) !== key).concat(decision).slice(-5000));
     clearTimeout(liveFlushTimer);
     liveFlushTimer = setTimeout(flushLiveDecisions, 20000);

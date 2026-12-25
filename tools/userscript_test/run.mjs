@@ -238,8 +238,9 @@ let pageHashes;
     await pg.click('#fourfilter-undo-toast button');
     const pend2 = await pg.evaluate(() => GM_getValue('liveDecisions', []));
     const kinds = pend1.map(d => d.kind + ':' + d.label).sort().join(' ');
-    check(kinds === 'manual:1 removehash:0 unfilter:0' && pend1.every(d => !d.emb && /^\d{4}-\d\d-\d\d$/.test(d.at) && !('board' in d)),
-        `hide button, un-filter and Remove hash are queued as decisions, without embedding, time or board (${kinds})`);
+    const named = pend1.filter(d => d.kind !== 'removehash').every(d => d.board === 'pol' && Number.isSafeInteger(d.tim)) && !pend1.find(d => d.kind === 'removehash').board;
+    check(kinds === 'manual:1 removehash:0 unfilter:0' && pend1.every(d => !d.emb && /^\d{4}-\d\d-\d\d$/.test(d.at)) && named,
+        `hide button, un-filter and Remove hash are queued as decisions (day only); the first two name their thumbnail, for training (${kinds})`);
     const undo = pend2.find(d => d.label === null);
     check(!!undo && undo.md5 === 'md5-1008==' && undo.hash === H(8) && !pend2.some(d => d.kind === 'manual'), 'undoing the hide replaced its decision with a withdrawal naming the file and the hash');
     // A later sync doesn't bring back the hash you took off.

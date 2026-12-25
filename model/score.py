@@ -273,6 +273,13 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
         thumbs[it['n']] = Image.open(p) if os.path.exists(p) else \
             Image.open(io.BytesIO(base64.b64decode(decrypt_str(it['preview']).split(',', 1)[1])))
 
+    # Images the owner decided on in the browser (collect.mjs): embedded for training, never reviewed.
+    owner = [o for o in manifest.get('owner', []) if os.path.exists(os.path.join(thumbs_dir, bid, f"owner-{o['i']}.jpg"))]
+    owner_imgs = [Image.open(os.path.join(thumbs_dir, bid, f"owner-{o['i']}.jpg")) for o in owner]
+    if owner_imgs:
+        for o, v in zip(owner, embed(session, owner_imgs)):
+            o['emb'], o['embScale'] = quantize(v)
+
     imgs = [thumbs[it['n']] for it in items]
     timing = stats.setdefault('_modelTiming', {})
     t = time.time()
@@ -338,7 +345,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
 
     # Shadow models: stored with the labels for model/evaluate.py, not used for sorting. Only images
     # kept for review ever get labels, so only those are embedded (the rest would be wasted time).
-    kept_imgs = [thumbs[it['_key']] for it in keep]
+    kept_imgs = [thumbs[it['_key']] for it in keep] + owner_imgs
     for m in shadows if kept_imgs else []:
         name = m if isinstance(m, str) else m.name
         try:
@@ -348,8 +355,20 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
         except Exception as e:
             print(f'score: shadow model {name} failed: {e}')
             continue
-        for it, v in zip(keep, Es):
+        for it, v in zip(keep + owner, Es):
             it.setdefault('embx', {})[name] = list(quantize(v))
+    # The owner's images go to state/owner_rows.jsonl for model/learn.py, not into this batch: a batch
+    # with nothing left to review is deleted below, and they mustn't go with it. Label None here:
+    # common.feedback_labels supplies his latest decision (so an undo or a change of mind counts).
+    if owner:
+        with open(os.path.join(data_dir, 'state', 'owner_rows.jsonl'), 'a') as f:
+            for o in owner:
+                if 'emb' in o:
+                    f.write(json.dumps({'id': 'live-' + o['key'], 'q': o['emb'], 's': o['embScale'], 'label': None,
+                                        'm': cfg.get('embeddingModel', 'mobileclip_s0'), 'board': o.get('board'),
+                                        'owner': o.get('kind'), **({'x': o['embx']} if o.get('embx') else {})}) + '\n')
+        print(f'score: {len(owner)} image(s) you decided on in the browser embedded for training')
+        manifest['owner'] = [{k: v for k, v in o.items() if k not in ('emb', 'embScale', 'embx')} for o in manifest['owner']]
     for old in glob.glob(os.path.join(bdir, 'sheet-*.jpg*')):
         os.remove(old)
     keep, dups, sheets = lay_out(keep, thumbs, bdir, cfg, bid)

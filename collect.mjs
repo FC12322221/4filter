@@ -134,7 +134,7 @@ function loadDecisions() {
     const list = [...new Set([...loadHashes(path.join(ROOT, 'data', 'filters.txt')), ...accepted, ...browserYes])]
         .filter(h => /^[0-9a-f]{64}$/.test(h) && browser.byHash.get(h) !== 0);
     return {
-        accepted, pending, md5s, list, browserYes, browserNo,
+        accepted, pending, md5s, list, browserYes, browserNo, examples: browser.examples,
         rejected: [...rejected.filter(h => browser.byHash.get(h) !== 1), ...browserNo],
     };
 }
@@ -151,7 +151,13 @@ function loadBrowserDecisions(fbDir) {
     }
     found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) || a[2] - b[2]);
     const byHash = new Map(), hashOfMd5 = new Map(), md5s = new Set();
+    const examples = new Map(); // md5 or hash -> your latest decision naming its thumbnail (board, tim)
     for (const [, , , d] of found) {
+        const exKey = (typeof d.md5 === 'string' && d.md5) || (typeof d.hash === 'string' && d.hash.toLowerCase()) || null;
+        if (exKey && d.label == null) examples.delete(exKey);
+        else if (exKey && (d.label === 0 || d.label === 1) && /^\w+$/.test(String(d.board || '')) && Number.isSafeInteger(d.tim))
+            examples.set(exKey, { key: exKey, board: d.board, tim: d.tim, label: d.label, kind: d.kind || 'live' });
+        else if (exKey) examples.delete(exKey); // a later decision without a thumbnail replaces it
         const md5 = typeof d.md5 === 'string' && d.md5 ? d.md5 : null;
         let hash = typeof d.hash === 'string' ? d.hash.trim().toLowerCase() : '';
         if (!/^[0-9a-f]{64}$/.test(hash)) hash = (md5 && hashOfMd5.get(md5)) || ''; // an undo may name only the file
@@ -161,7 +167,7 @@ function loadBrowserDecisions(fbDir) {
         if (d.label === 0 || d.label === 1) byHash.set(hash, d.label);
         else if (d.label == null) byHash.delete(hash);
     }
-    return { byHash, md5s };
+    return { byHash, md5s, examples: [...examples.values()] };
 }
 const decisions = loadDecisions();
 const knownHashes = [...new Set([...decisions.list, ...decisions.pending])];
@@ -575,8 +581,24 @@ async function buildBatch(page) {
         else reps.push({ w, item: { ...it, alsoMd5: [] } });
     }
     const chosen = reps.map(r => r.item);
+
+    // Images you × or un-filtered in the browser: fetched once, not reviewed, embedded by model/score.py
+    // with your answer as the label (model/learn.py). Up to 50 a run; one whose file is gone is dropped.
+    const ownerState = readJson(statePath('owner_examples.json'), {});
+    const owner = [];
+    for (const ex of decisions.examples.filter(e => !ownerState[e.key]).slice(0, 50)) {
+        let bytes;
+        try { bytes = await getImage(`${IMG}/${ex.board}/${ex.tim}s.jpg`); }
+        catch (e) { if (e.status === 404) ownerState[ex.key] = 'gone'; continue; }
+        const dataUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
+        owner.push({ ...ex, dataUrl });
+        ownerState[ex.key] = 'fetched';
+    }
+    if (owner.length) log(`${owner.length} image(s) you decided on in the browser fetched for training`);
     log(`batch: ${chosen.length} to review (${items.length - chosen.length} near-duplicates merged), ${skippedKnown} already filtered, ${skippedRejected} near-copies of rejected images, ${skippedCleared} near-copies of images already passed over, ${failed} failed, ${deadSkipped} skipped from ${deadThreads.size} dead threads, ${queue.length} still queued`);
-    if (!chosen.length) return null;
+    // No batch this run: the fetched ones wait for the next run that has one.
+    if (!chosen.length) { for (const o of owner) delete ownerState[o.key]; writeJson(statePath('owner_examples.json'), ownerState); return null; }
+    writeJson(statePath('owner_examples.json'), ownerState);
 
     const id = new Date(NOW).toISOString().slice(0, 19).replace(/[-:T]/g, '').replace(/^(\d{8})/, '$1-');
     const dir = path.join(DATA_DIR, 'batches', id);
@@ -585,6 +607,7 @@ async function buildBatch(page) {
     if (thumbsDir) {
         fs.mkdirSync(thumbsDir, { recursive: true });
         chosen.forEach((it, i) => fs.writeFileSync(path.join(thumbsDir, `${i + 1}.jpg`), Buffer.from(it.dataUrl.split(',')[1], 'base64')));
+        owner.forEach((o, i) => fs.writeFileSync(path.join(thumbsDir, `owner-${i + 1}.jpg`), Buffer.from(o.dataUrl.split(',')[1], 'base64')));
     }
     const perSheet = CONFIG.cols * CONFIG.rows;
     const sheets = [];
@@ -605,6 +628,7 @@ async function buildBatch(page) {
             n: i + 1, hash: it.hash, md5: it.md5, alsoMd5: it.alsoMd5, board: it.board, tim: it.tim, ext: it.ext,
             thread: it.thread, post: it.post, count: it.count, catalog: isCatalog(it), preview: encryptPreview(it.preview),
         })),
+        ...(owner.length ? { owner: owner.map((o, i) => ({ i: i + 1, key: o.key, label: o.label, kind: o.kind, board: o.board, tim: o.tim })) } : {}),
     });
     return { id, count: chosen.length, sheets: sheets.length };
 }
