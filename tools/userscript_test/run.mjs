@@ -14,6 +14,9 @@ const { chromium } = createRequire(import.meta.url)('playwright'); // the repo's
 const FIX = path.resolve(process.argv[2] || '/tmp/ut');
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const USERSCRIPT = fs.readFileSync(path.join(ROOT, 'userscript/4filter.user.js'), 'utf8');
+process.env.FILTER_KEY = 'test-passphrase';
+const { encryptPreview, encryptStr } = await import(path.join(ROOT, 'lib/secret.mjs'));
+const fixtureDataUrl = 'data:image/jpeg;base64,' + fs.readFileSync(path.join(FIX, '1000s.jpg')).toString('base64');
 const N = fs.readdirSync(FIX).filter(f => /^\d+s\.jpg$/.test(f)).length;
 let failures = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++; };
@@ -163,11 +166,11 @@ let pageHashes;
         cand('20261225-000001', 1, { score: 0.999 }), cand('20261225-000001', 2, { score: 0.91 }), cand('20261225-000001', 3, { score: 0.62, unsure: true }),
         cand('20261225-000001', 4, { score: 0.85, unsure: true, model: true })] });
     repoFiles['candidates/20261225-000002.json'] = JSON.stringify({ batch: '20261225-000002', candidates: [
-        cand('20261225-000002', 1, { score: 0.995 }), cand('20261225-000002', 2, { score: 0.7 })] });
+        cand('20261225-000002', 1, { score: 0.995, preview: encryptPreview(fixtureDataUrl) }), cand('20261225-000002', 2, { score: 0.7, preview: encryptStr(fixtureDataUrl) })] });
     repoFiles['candidates/20261224-000009.json'] = JSON.stringify({ batch: '20261224-000009', candidates: [cand('20261224-000009', 1, {})] });
     repoFiles['feedback/20261224-000009.json'] = JSON.stringify({ batch: '20261224-000009', accepted: ['20261224-000009-1'], rejected: [] }); // decided already
     const ctx = await freshContext();
-    const st = { settings: { githubRepo: 'FC12322221/4filter', githubToken: 'test-token', showNewFilterPopup: true } };
+    const st = { settings: { githubRepo: 'FC12322221/4filter', githubToken: 'test-token', showNewFilterPopup: true, filterKey: 'test-passphrase' } };
     const pg = await ctx.newPage();
     await pg.route('https://boards.4chan.org/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: page4chan() }));
     await pg.route('https://i.4cdn.org/**', r => r.fulfill({ status: 404 }));
@@ -184,6 +187,9 @@ let pageHashes;
     check(order[1].model && order.filter(o => o.model).length === 1, 'the model\'s own pick is labelled');
     const same = await pg.evaluate(() => { const t = document.querySelectorAll('.fourfilter-tile')[2]; t.click(); return t === document.querySelectorAll('.fourfilter-tile')[2] && t.classList.contains('rejected'); });
     check(same, 'a click marks that tile rejected without rebuilding the grid');
+    await pg.waitForFunction(() => [...document.querySelectorAll('.fourfilter-tile img')].filter(i => i.src.startsWith('data:image/')).length === 2, null, { timeout: 10000 }).catch(() => {});
+    const shown = await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile img')].filter(i => i.src.startsWith('data:image/')).map(i => i.src));
+    check(shown.length === 2 && shown.every(u => u === shown[0]) && shown[0].length > 100, 'thumbnails gone from 4chan: both stored previews (old enc1 and new enc2 format) decrypted and shown');
     await pg.evaluate(() => acceptAllRemaining());
     await pg.waitForFunction(() => !feedbackFlush && loadPendingFeedback().length === 0, null, { timeout: 30000 });
     const fb1 = JSON.parse(repoFiles['feedback/20261225-000001.json'] || 'null'), fb2 = JSON.parse(repoFiles['feedback/20261225-000002.json'] || 'null');

@@ -14,12 +14,12 @@
 //   $DATA_DIR/batches/<batch>/          sheet-NN.jpg.enc + manifest.json, removed once reviewed
 //
 // Everything image-bearing written to the repository is encrypted with FILTER_KEY (lib/secret.mjs):
-// sheets as whole files, previews as "enc1:" strings. Thumbnails in THUMBS_DIR stay on the runner.
+// sheets as whole files, previews as "enc2:" strings (lib/secret.mjs). Thumbnails in THUMBS_DIR stay on the runner.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { firefox, chromium } from 'playwright';
-import { encryptBuf, encryptStr } from './lib/secret.mjs';
+import { encryptBuf, encryptStr, encryptPreview } from './lib/secret.mjs';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -42,7 +42,7 @@ const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true })
 
 const statePath = n => path.join(DATA_DIR, 'state', n);
 const threadsState = readJson(statePath('threads.json'), {});
-const seen = loadSeen();                                 // md5 -> time last seen (ms)
+const seen = loadSeen();                                 // seenKey(md5) -> time last seen (ms)
 let queue = readJson(statePath('queue.json'), []);       // [{md5, board, tim, thread, post, count, t}]
 const stats = readJson(statePath('stats.json'), {});
 const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: reviewed and not flagged
@@ -56,15 +56,20 @@ const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: 
 // each file stays far below GitHub's per-file limit. Whole days are dropped after
 // CONFIG.seenRetentionDays, or oldest first if there are more than CONFIG.maxSeen files.
 const dayOf = t => new Date(t).toISOString().slice(0, 10).replace(/-/g, '');
+// Kept by the first 11 characters of the MD5 (66 of its 128 bits), not all 24: the seen files shrink by
+// half (they were 24 MB of the data branch, which every run checks out). Two different files share a
+// key with odds of about 1 in 10^14 per new file at a million keys, and the cost would be one file not
+// downloaded. Anything that isn't a 24-character MD5 is kept whole.
+function seenKey(md5) { return md5.length === 24 ? md5.slice(0, 11) : md5; } // a declaration: loadSeen runs above it
 function loadSeen() {
     const m = new Map(), dir = statePath('seen');
     if (fs.existsSync(dir)) {
         for (const f of fs.readdirSync(dir).filter(n => /^\d{8}\.txt$/.test(n)).sort()) {
             const t = Date.UTC(+f.slice(0, 4), +f.slice(4, 6) - 1, +f.slice(6, 8));
-            for (const md5 of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) if (md5) m.set(md5, t);
+            for (const md5 of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) if (md5) m.set(seenKey(md5), t);
         }
     } else {
-        for (const [k, t] of Object.entries(readJson(statePath('seen.json'), {}))) m.set(k, t); // older format
+        for (const [k, t] of Object.entries(readJson(statePath('seen.json'), {}))) m.set(seenKey(k), t); // older format
     }
     return m;
 }
@@ -79,8 +84,9 @@ function saveSeen() {
     for (const f of fs.readdirSync(dir)) if (!days.has(f.slice(0, 8))) fs.rmSync(path.join(dir, f));
     for (const [d, list] of days) {
         const file = path.join(dir, d + '.txt');
-        // Today's file is rewritten every run; earlier days only when first written (format change).
-        if (d === today || !fs.existsSync(file)) fs.writeFileSync(file, list.sort().join('\n') + '\n');
+        // Today's file is rewritten every run; earlier days only when first written, or once to the short keys.
+        const longKeys = () => { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(32); fs.readSync(fd, b, 0, 32, 0); fs.closeSync(fd); return b.toString().split('\n')[0].length === 24; };
+        if (d === today || !fs.existsSync(file) || longKeys()) fs.writeFileSync(file, list.sort().join('\n') + '\n');
     }
     fs.rmSync(statePath('seen.json'), { force: true });
 }
@@ -384,10 +390,10 @@ async function scanBoard(board) {
     const queued = new Map(queue.map(q => [q.md5, q]));
     for (const item of counts.values()) {
         inc(board, 'files');
-        const lastSeen = seen.get(item.md5);
-        if (lastSeen) { inc(board, 'seen'); noteRepostAge(lastSeen); seen.set(item.md5, NOW); continue; }
+        const lastSeen = seen.get(seenKey(item.md5));
+        if (lastSeen) { inc(board, 'seen'); noteRepostAge(lastSeen); seen.set(seenKey(item.md5), NOW); continue; }
         if (decisions.md5s.has(item.md5)) {
-            seen.set(item.md5, NOW);
+            seen.set(seenKey(item.md5), NOW);
             st.skippedByMd5 = (st.skippedByMd5 || 0) + 1; metrics.skippedByMd5 = (metrics.skippedByMd5 || 0) + 1;
             inc(board, 'md5');
             continue;
@@ -439,7 +445,10 @@ window.hashAndPreview = async function (dataUrl, previewSize) {
     p.width = Math.max(1, Math.round(img.naturalWidth * s));
     p.height = Math.max(1, Math.round(img.naturalHeight * s));
     p.getContext('2d').drawImage(img, 0, 0, p.width, p.height);
-    return { hash, preview: p.toDataURL('image/jpeg', 0.7) };
+    // WebP: about a fifth smaller than JPEG at the same setting (measured on 300 stored previews).
+    let preview = p.toDataURL('image/webp', 0.7);
+    if (!preview.startsWith('data:image/webp')) preview = p.toDataURL('image/jpeg', 0.7); // no WebP encoder here
+    return { hash, preview };
 };
 
 window.drawSheet = async function (tiles, opts) {
@@ -537,7 +546,7 @@ async function buildBatch(page) {
             if (r.retry) { retried++; inc(q.board, 'retry'); remaining.push(q); continue; }
             if (r.dead) { deadSkipped++; inc(q.board, 'dead'); continue; }
             if (r.failed) { failed++; inc(q.board, 'failed'); continue; }
-            seen.set(q.md5, NOW);
+            seen.set(seenKey(q.md5), NOW);
             const st = stats[q.board];
             const w = hexToWords(r.res.hash);
             if (matchesKnown(w)) { skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++; continue; }
@@ -594,7 +603,7 @@ async function buildBatch(page) {
         sheets,
         items: chosen.map((it, i) => ({
             n: i + 1, hash: it.hash, md5: it.md5, alsoMd5: it.alsoMd5, board: it.board, tim: it.tim, ext: it.ext,
-            thread: it.thread, post: it.post, count: it.count, catalog: isCatalog(it), preview: encryptStr(it.preview),
+            thread: it.thread, post: it.post, count: it.count, catalog: isCatalog(it), preview: encryptPreview(it.preview),
         })),
     });
     return { id, count: chosen.length, sheets: sheets.length };

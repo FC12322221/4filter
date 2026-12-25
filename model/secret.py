@@ -38,6 +38,10 @@ def encrypt_str(s):
 
 
 def decrypt_str(s):
+    """enc1: the encrypted string itself; enc2:<mime>: an encrypted image, returned as a data URL."""
     if isinstance(s, str) and s.startswith(PREFIX):
         return decrypt_bytes(base64.b64decode(s[len(PREFIX):])).decode()
+    if isinstance(s, str) and s.startswith('enc2:'):
+        mime, b64 = s[5:].split(':', 1)
+        return f'data:{mime};base64,' + base64.b64encode(decrypt_bytes(base64.b64decode(b64))).decode()
     return s

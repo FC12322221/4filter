@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.5.0
+// @version      2.5.1
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -1123,7 +1123,7 @@ async function syncList({ force = false, takeLeftOff = false } = {}) {
 let reviewState = { files: [], items: [], previewNote: "", rejected: new Set(GM_getValue("reviewRejected", [])) };
 
 // ---- encrypted previews
-// The repository is public, so the stored previews are encrypted: "enc1:" + base64 of
+// The repository is public, so the stored previews are encrypted: "enc1:"/"enc2:" + base64 of
 // "4FE1" + 12-byte IV + AES-256-GCM ciphertext and tag, with a key derived from the passphrase
 // (PBKDF2-SHA256, salt "4filter-v1", 200,000 rounds). Same format as lib/secret.mjs in the repo.
 let filterKeyPromise = null;
@@ -1142,12 +1142,19 @@ function getFilterKey() {
     return filterKeyPromise;
 }
 
+// "enc1:" + base64 of the encrypted data URL, or (since 2026-12-25) "enc2:<mime>:" + base64 of the
+// encrypted image bytes. Either way the result is a data URL.
 async function decryptPreview(s) {
-    if (typeof s !== "string" || !s.startsWith("enc1:")) return s;
-    const bytes = Uint8Array.from(atob(s.slice(5)), ch => ch.charCodeAt(0));
+    if (typeof s !== "string") return s;
+    const m = s.match(/^enc2:([\w.+-]+\/[\w.+-]+):/);
+    if (!s.startsWith("enc1:") && !m) return s;
+    const bytes = Uint8Array.from(atob(s.slice(m ? m[0].length : 5)), ch => ch.charCodeAt(0));
     const key = await getFilterKey();
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(4, 16) }, key, bytes.slice(16));
-    return new TextDecoder().decode(plain);
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(4, 16) }, key, bytes.slice(16)));
+    if (!m) return new TextDecoder().decode(plain);
+    let bin = "";
+    for (let i = 0; i < plain.length; i += 0x8000) bin += String.fromCharCode.apply(null, plain.subarray(i, i + 0x8000));
+    return `data:${m[1]};base64,${btoa(bin)}`;
 }
 
 const GH_TIMEOUT_MS = 30000;            // per request; candidate files get longer

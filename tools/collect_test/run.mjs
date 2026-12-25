@@ -6,6 +6,7 @@
 // a new image is found in a thread whose image count didn't change because another was deleted, and
 // the retired negmd5.json is removed.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
@@ -48,7 +49,9 @@ for i in range(400):
 
 // ---- the mock 4chan
 let tim = 1700000000000;
-const img = () => { const t = tim++; return { tim: t, ext: '.jpg', md5: `md5-${t}==`, file: (t - 1700000000000) % 400 }; };
+// MD5s like 4chan's: base64 of 16 bytes (the collector keeps the first 11 characters as seen keys).
+const md5Of = x => crypto.createHash('md5').update(String(x)).digest('base64');
+const img = () => { const t = tim++; return { tim: t, ext: '.jpg', md5: md5Of(t), file: (t - 1700000000000) % 400 }; };
 const boards = { est: { threads: new Map() }, trl: { threads: new Map() } };
 let postNo = 1000;
 function addThread(b, nImages) {
@@ -99,7 +102,8 @@ const run = label => new Promise((resolve, reject) => {
         err ? reject(Object.assign(err, { out, errOut })) : resolve(out);
     });
 });
-const seenSet = () => new Set(fs.readdirSync(path.join(DATA, 'state/seen')).flatMap(f => fs.readFileSync(path.join(DATA, 'state/seen', f), 'utf8').split('\n').filter(Boolean)));
+const seenKeys = () => new Set(fs.readdirSync(path.join(DATA, 'state/seen')).flatMap(f => fs.readFileSync(path.join(DATA, 'state/seen', f), 'utf8').split('\n').filter(Boolean)));
+const seenSet = () => { const k = seenKeys(); return { has: md5 => k.has(md5.slice(0, 11)), keys: k }; };
 const batches = () => fs.existsSync(path.join(DATA, 'batches')) ? fs.readdirSync(path.join(DATA, 'batches')) : [];
 const manifestMd5s = () => new Set(batches().flatMap(b => JSON.parse(fs.readFileSync(path.join(DATA, 'batches', b, 'manifest.json'), 'utf8')).items.flatMap(i => [i.md5, ...(i.alsoMd5 || [])])));
 
@@ -132,6 +136,21 @@ for (let i = 3; i <= 5; i++) { addReply('est', e1, i === 4); const out = await r
 check(polled === 3, `the established board was polled in all 3 quiet runs (${polled})`);
 const stats = JSON.parse(fs.readFileSync(path.join(DATA, 'state/stats.json'), 'utf8'));
 check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === stats.est.recentNew.length, 'hours between polls are recorded with the new-file counts');
+
+// The seen files hold 11-character keys; a day file in the old format (whole MD5s) is rewritten once.
+{
+    const dir = path.join(DATA, 'state/seen');
+    const old = path.join(dir, '20261201.txt');
+    const full = [md5Of('old-a'), md5Of('old-b')];
+    fs.writeFileSync(old, full.join('\n') + '\n');
+    const cfgNow = JSON.parse(fs.readFileSync(path.join(WORK, 'config.json'), 'utf8'));
+    cfgNow.seenRetentionDays = 400; fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(cfgNow));
+    await run('5b');
+    const lines = fs.existsSync(old) ? fs.readFileSync(old, 'utf8').split('\n').filter(Boolean) : [];
+    const all = [...seenKeys()];
+    check(lines.length === 2 && lines.every(l => l.length === 11) && full.every(m => lines.includes(m.slice(0, 11))) && all.every(k => k.length === 11),
+        `seen files hold 11-character keys; an old day file was rewritten to them (${lines.join(' ')})`);
+}
 
 // Run 6: your decisions in the browser count, and the whole list is published as lists/hashes.txt.
 {
