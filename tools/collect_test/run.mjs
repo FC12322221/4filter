@@ -163,6 +163,8 @@ boards.est.threads.get(exThread).push({ no: postNo++, resto: exThread, tim: tim+
 process.env.FILTER_KEY = 'test-passphrase';
 const { encryptPreview } = await import(path.join(REPO, 'lib/secret.mjs'));
 const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(path.join(IMGDIR, `${firstPost.file}.jpg`)).toString('base64'));
+const { encryptBuf } = await import(path.join(REPO, 'lib/secret.mjs'));
+fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSON.stringify({ own: [md5Of('copy-of-first')], auto: [] }))));
 {
     const H = c => c.repeat(64);
     fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n`);
@@ -198,7 +200,7 @@ const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(
         `new hash: every new image has one (and its preview's); the accepted image got a successor from its preview (${succ && succ.h2.slice(0, 12)}…)`);
     const matches = fs.readFileSync(path.join(DATA, 'state/v2_matches.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     const m = matches.find(x => x.md5 === md5Of('copy-of-first'));
-    check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && man.probes?.some(p => p.entry === firstItem.hash),
+    check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && m.md5list === 'own' && man.probes?.some(p => p.entry === firstItem.hash),
         `the copy filtered by the old hash is logged with its entry; new-hash distance to the successor ${m && m.d2} (taken from a 96-px preview), and it's a probe for the model`);
     const own = fs.readFileSync(path.join(DATA, 'state/v2_owner.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(x => x.key === 'thumb-yes==');
     check(!!own && /^[0-9a-f]{64}$/.test(own.h2) && own.d1 === 0 && Number.isInteger(own.d2) && own.label === 1,

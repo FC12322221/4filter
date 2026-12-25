@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { firefox, chromium } from 'playwright';
-import { encryptBuf, encryptStr, encryptPreview, decryptStr } from './lib/secret.mjs';
+import { encryptBuf, encryptStr, encryptPreview, decryptStr, decryptBuf } from './lib/secret.mjs';
 import { hexDistance } from './lib/hash2.mjs';
 // The candidate new hash (lib/hash2.mjs), run in the page next to the old one: measured, not used yet.
 const HASH2_SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'lib', 'hash2.mjs'), 'utf8').replace(/^export /gm, '');
@@ -523,6 +523,15 @@ window.drawSheet = async function (tiles, opts) {
 // the entry it matched and how far its new hash is from that entry's successor. Up to 40 of them a run
 // go to model/score.py as "probes", so the image model can say whether they're the same picture.
 const successors = readJson(statePath('v2_successors.json'), {});
+// The owner's 4chan X MD5 filter (data/md5list.enc, encrypted: it shows what he filters): a file on it is
+// one he filters, exactly. "own": lines he added himself; "auto": lines 4filter added (hash matches he
+// didn't un-filter, and his ×). Used only to measure, for now: how often his exact files come back, and
+// which list entries they match (those could later move to the new hash without asking him).
+const md5List = (() => {
+    try { const j = JSON.parse(decryptBuf(fs.readFileSync(path.join(ROOT, 'data', 'md5list.enc'))).toString()); return { own: new Set(j.own), auto: new Set(j.auto) }; }
+    catch { return { own: new Set(), auto: new Set() }; }
+})();
+const md5ListKind = md5 => md5List.own.has(md5) ? 'own' : md5List.auto.has(md5) ? 'auto' : null;
 async function buildSuccessors(page) {
     if (!process.env.FILTER_KEY) return;
     const todo = decisions.acceptedCands.filter(c => c.hash && !successors[c.hash]);
@@ -548,11 +557,15 @@ function measureHash2(matched, chosen) {
     for (const { q, r, w } of matched) {
         const k = knownEntry(w), s = successors[k.entry];
         const d2 = s ? Math.min(hexDistance(r.res.h2, s.h2), hexDistance(r.res.h2m, s.h2)) : null;
-        lines.push(JSON.stringify({ t: day, md5: q.md5, board: q.board, tim: q.tim, entry: k.entry, d1: k.d, h2: r.res.h2, q2: r.res.q2, ...(s ? { src: s.id, d2 } : {}) }));
+        const ml = md5ListKind(q.md5);
+        lines.push(JSON.stringify({ t: day, md5: q.md5, board: q.board, tim: q.tim, entry: k.entry, d1: k.d, h2: r.res.h2, q2: r.res.q2, ...(s ? { src: s.id, d2 } : {}), ...(ml ? { md5list: ml } : {}) }));
         if (s && probes.length < 40) probes.push({ entry: k.entry, src: s.id, d1: k.d, d2, q2: r.res.q2, dataUrl: r.dataUrl });
     }
     // New images: how near each is, in the new hash, to an image you accepted (kept when within 64 of 256).
     for (const it of chosen) if (it.h2) { const b = near(it.h2, it.h2m); if (b && b.d <= 64) it.v2 = b; }
+    // Files on your MD5 list this run: filtered by the old hash, or not (sent to the model).
+    const onList = matched.filter(({ q }) => md5ListKind(q.md5)).length, offList = chosen.filter(it => md5ListKind(it.md5)).length;
+    if (onList || offList) { metrics.md5listMatched = onList; metrics.md5listNotMatched = offList; }
     if (lines.length) {
         const file = statePath('v2_matches.jsonl');
         const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];

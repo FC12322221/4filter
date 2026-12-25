@@ -36,6 +36,8 @@ Hashes, embeddings, board/thread numbers and review decisions are stored in the 
   boards; with `trialAllWorksafe`, every other work-safe board is on trial (at most `trialCapPerRun`
   images per run reach review) until it's added to `boards` or to `excludeBoards`. Adult boards are
   never added automatically. Board scanning stops after `scanBudgetMinutes` and resumes next run.
+- `data/md5list.enc`: the owner's 4chan X MD5 filter (encrypted, since it shows what he filters), used
+  only to measure how often his exact files come back and which list entries they match.
 - `data/filters.txt`: accepted hashes. `candidates/`, `reviews/`, `feedback/`: one file per batch. Stored
   previews are dropped from batches decided more than `previewRetentionDays` (30) days ago, weekly
   (`tools/prune_previews.mjs`, `.github/workflows/prune-previews.yml`): they were 94% of `candidates/`.
