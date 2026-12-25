@@ -238,8 +238,8 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
         return
     cfg = load_config(root)
     # Image models no longer configured would otherwise ride along in the workflow's model cache.
-    from embed import CACHE
-    in_use = {cfg.get('embeddingModel', 'mobileclip_s0'), *cfg.get('shadowModels', [])}
+    from embed import CACHE, base_of
+    in_use = {base_of(n) for n in (cfg.get('embeddingModel', 'mobileclip_s0'), *cfg.get('shadowModels', []))}
     for f in glob.glob(os.path.join(CACHE, '*_vision.onnx')):
         if os.path.basename(f)[:-len('_vision.onnx')] not in in_use:
             os.remove(f)
@@ -248,7 +248,7 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
     shadows = []
     for name in cfg.get('shadowModels', []):
         try:
-            shadows.append(load_model(name) if not os.environ.get('FAKE_MODEL') else ('fake-' + name))
+            shadows.append(load_model(name, reuse=session) if not os.environ.get('FAKE_MODEL') else ('fake-' + name))
         except Exception as e:  # a shadow model is optional: never let it stop scoring
             print(f'score: shadow model {name} unavailable: {e}')
     for bid in todo:

@@ -43,7 +43,8 @@
   "embeddingModel": "mobileclip_b",
   "shadowModels": [
     "mobileclip_s0",
-    "clip_b16"
+    "clip_b16",
+    "mobileclip_b_pad"
   ],
   "trialAllWorksafe": true,
   "trialCapPerRun": 50,
@@ -57,7 +58,8 @@
   "maxShadowRows": 8000,
   "keepShadowModels": [
     "mobileclip_s0",
-    "mobileclip_b"
+    "mobileclip_b",
+    "mobileclip_b_pad"
   ],
   "auditBandRate": 0.05,
   "auditLowRate": 0.001,

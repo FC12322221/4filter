@@ -25,6 +25,13 @@ MODELS = {
     'clip_b16': (HF.format('clip-vit-base-patch16'), 224, CLIP_MEAN, CLIP_STD),
     'siglip_b16': (HF.format('siglip-base-patch16-224'), 224, (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
 }
+# Variants: one of the encoders above, fed differently. "pad" fits the whole thumbnail inside the square
+# (the rest filled with CLIP's mean colour, as LLaVA's expand2square does) instead of cutting out its
+# middle square, which loses the sides of wide images and the top and bottom of tall ones. A variant
+# shares its encoder's file and, when that encoder is loaded already, its session.
+VARIANTS = {'mobileclip_b_pad': ('mobileclip_b', 'pad')}
+PAD_COLOR = tuple(round(255 * v) for v in CLIP_MEAN)
+base_of = lambda name: VARIANTS.get(name, (name, 'crop'))[0]
 DEFAULT = 'mobileclip_s0'
 CACHE = os.path.expanduser(os.environ.get('MODEL_DIR', '~/.cache/4filter'))
 
@@ -32,16 +39,21 @@ CACHE = os.path.expanduser(os.environ.get('MODEL_DIR', '~/.cache/4filter'))
 class Model:
     def __init__(self, name, session):
         self.name, self.session = name, session
-        self.url, self.size, self.mean, self.std = MODELS[name]
+        self.base, self.fit = VARIANTS.get(name, (name, 'crop'))
+        self.url, self.size, self.mean, self.std = MODELS[self.base]
 
 
-def load_model(name=DEFAULT):
-    """Returns a Model, or None when FAKE_MODEL is set."""
+def load_model(name=DEFAULT, reuse=None):
+    """Returns a Model, or None when FAKE_MODEL is set. With `reuse` (a loaded Model of the same
+    encoder), a variant shares its session instead of loading the encoder a second time."""
     if os.environ.get('FAKE_MODEL'):
         return None
+    base = base_of(name)
+    if reuse is not None and getattr(reuse, 'base', None) == base:
+        return Model(name, reuse.session)
     import onnxruntime as ort
-    url = MODELS[name][0]
-    path = os.path.join(CACHE, f'{name}_vision.onnx')
+    url = MODELS[base][0]
+    path = os.path.join(CACHE, f'{base}_vision.onnx')
     if not os.path.exists(path):
         os.makedirs(CACHE, exist_ok=True)
         t = time.time()
@@ -53,14 +65,21 @@ def load_model(name=DEFAULT):
     return Model(name, ort.InferenceSession(path, sess_options=opts, providers=['CPUExecutionProvider']))
 
 
-def preprocess(img, size, mean, std):
+def preprocess(img, size, mean, std, fit='crop'):
     img = img.convert('RGB')
     w, h = img.size
-    s = size / min(w, h)
-    img = img.resize((max(size, round(w * s)), max(size, round(h * s))), Image.BICUBIC)
-    w, h = img.size
-    left, top = (w - size) // 2, (h - size) // 2
-    img = img.crop((left, top, left + size, top + size))
+    if fit == 'pad':
+        s = size / max(w, h)
+        nw, nh = max(1, round(w * s)), max(1, round(h * s))
+        canvas = Image.new('RGB', (size, size), PAD_COLOR)
+        canvas.paste(img.resize((nw, nh), Image.BICUBIC), ((size - nw) // 2, (size - nh) // 2))
+        img = canvas
+    else:
+        s = size / min(w, h)
+        img = img.resize((max(size, round(w * s)), max(size, round(h * s))), Image.BICUBIC)
+        w, h = img.size
+        left, top = (w - size) // 2, (h - size) // 2
+        img = img.crop((left, top, left + size, top + size))
     x = np.asarray(img, dtype=np.float32) / 255.0
     if mean is not None:
         x = (x - np.array(mean, np.float32)) / np.array(std, np.float32)
@@ -92,7 +111,7 @@ def embed(model, imgs, batch=32):
         name, pick = s.get_inputs()[0].name, _pick_output(s)
         parts = []
         for i in range(0, len(imgs), batch):
-            x = np.stack([preprocess(im, model.size, model.mean, model.std) for im in imgs[i:i + batch]])
+            x = np.stack([preprocess(im, model.size, model.mean, model.std, model.fit) for im in imgs[i:i + batch]])
             y = s.run(None, {name: x})[pick]
             if y.ndim == 3:  # token outputs: mean-pool
                 y = y.mean(axis=1)

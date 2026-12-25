@@ -90,12 +90,22 @@ def main(root, data_dir, out_path):
 
     have = {m: sum(1 for r, _ in rows if row_vector(r, m) is not None) for m in models}
     usable = [m for m in models if have[m]]
-    common = [(r, l) for r, l in rows if all(row_vector(r, m) is not None for m in usable)]
+    # A model added recently has few labelled rows yet: leave it out until it has enough, rather than
+    # shrinking everyone's comparison to its rows.
+    waiting = []
+    while True:
+        common = [(r, l) for r, l in rows if all(row_vector(r, m) is not None for m in usable)]
+        pos = sum(l for _, l in common)
+        if (len(common) >= 100 and 20 <= pos <= len(common) - 20) or len(usable) <= 1:
+            break
+        newest = min((m for m in usable if m != first), key=lambda m: have[m])
+        usable.remove(newest)
+        waiting.append(newest)
     y = np.array([l for _, l in common], dtype=int)
     timing = (read_json(os.path.join(data_dir, 'state', 'stats.json'), {}) or {}).get('_modelTiming', {})
     report = {'sortingModel': first, 'labelledRows': len(rows), 'rowsPerModel': have,
               'comparedRows': len(common), 'positives': int(y.sum()), 'negatives': int((y == 0).sum()),
-              'msPerImage': timing, 'models': {}}
+              'msPerImage': timing, 'models': {}, **({'waitingForLabels': waiting} if waiting else {})}
     if len(common) >= 100 and 20 <= y.sum() <= len(y) - 20:
         days = np.array([row_day(r) for r, _ in common])
         for m in usable:
