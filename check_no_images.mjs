@@ -8,7 +8,8 @@ const SIGNATURES = [
     ['jpeg', [0xff, 0xd8, 0xff]], ['png', [0x89, 0x50, 0x4e, 0x47]], ['gif', [0x47, 0x49, 0x46, 0x38]],
     ['webp', [0x52, 0x49, 0x46, 0x46]], ['bmp', [0x42, 0x4d]],
 ];
-const SKIP = new Set(['.git', 'node_modules']);
+const SKIP = new Set(['.git', 'node_modules', 'data-branch', '.claude']);
+const CODE = new Set(['.js', '.mjs', '.py', '.md', '.yml', '.yaml']);
 const bad = [];
 let checked = 0;
 
@@ -19,7 +20,8 @@ function walk(p) {
     checked++;
     const buf = fs.readFileSync(p);
     for (const [kind, sig] of SIGNATURES) if (buf.length >= sig.length && sig.every((b, i) => buf[i] === b)) bad.push(`${p}: ${kind} image`);
-    if (buf.includes('data:image/')) bad.push(`${p}: contains an unencrypted image data URL`);
+    // Source files mention "data:image/" in code; only data files can carry an image that way.
+    if (!CODE.has(path.extname(p)) && buf.includes('data:image/')) bad.push(`${p}: contains an unencrypted image data URL`);
 }
 
 const dirs = process.argv.slice(2);

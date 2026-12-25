@@ -23,9 +23,12 @@ jobs:
       - name: Note start time
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
+      # The newest main, not the commit the run was queued at: a run that waited behind another one
+      # then sees the reviews pushed in the meantime.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          ref: main
 
       - name: Check out data branch (state + unreviewed sheets)
         run: |
@@ -43,15 +46,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: model/requirements.txt
 
       - name: Install model dependencies
-        run: pip install --quiet onnxruntime pillow numpy scikit-learn cryptography
+        run: pip install --quiet -r model/requirements.txt
+
+      # Keyed on the models in use, not the whole config.json: other config edits don't save another
+      # copy of the image models (about 1 GB each).
+      - name: List the image models in use
+        id: models
+        run: echo "names=$(python -c 'import json; c = json.load(open("config.json")); print("-".join(sorted({c["embeddingModel"], *c.get("shadowModels", [])})))')" >> "$GITHUB_OUTPUT"
 
       - name: Cache image model
         uses: actions/cache@v4
         with:
           path: ~/.cache/4filter
-          key: image-models-${{ hashFiles('model/embed.py', 'config.json') }}
+          key: image-models-${{ hashFiles('model/embed.py') }}-${{ steps.models.outputs.names }}
           restore-keys: image-models-
 
       - name: Learn from reviewed batches
@@ -70,8 +81,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-firefox-${{ hashFiles('package.json') }}
 
+      # The system libraries (about 40 apt packages) only when Firefox can't start without them: apt
+      # mirrors are sometimes very slow (6 and 9 minutes on two runs of 2026-12-23).
       - name: Install Firefox
-        run: npx playwright install --with-deps firefox
+        run: |
+          npx playwright install firefox
+          node -e "require('playwright').firefox.launch().then(b => b.close())" || npx playwright install --with-deps firefox
 
       - name: Collect
         env:
@@ -102,9 +117,10 @@ jobs:
         continue-on-error: true
         run: python model/live_export.py . data-branch
 
-      # Saved under the training set's fingerprint, so an unchanged classifier isn't saved again.
+      # Saved under the training set's fingerprint, and only when it was retrained this run (saving an
+      # unchanged one just fails with "Unable to reserve cache").
       - name: Save trained classifier
-        if: hashFiles('classifier-cache/meta.json') != ''
+        if: hashFiles('classifier-cache/retrained') != ''
         uses: actions/cache/save@v4
         with:
           path: classifier-cache

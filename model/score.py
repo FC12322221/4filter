@@ -3,8 +3,9 @@
 - Every image gets an embedding (stored in the manifest, so it becomes training data once reviewed).
 - A classifier trained on reviewed images scores each one.
 - The cutoff is chosen so that, in cross-validation, `catchRate` of known pepes/wojaks score above it.
-- Images below the cutoff are cleared without review, except a random `auditRate` sample that is
-  kept so the model's mistakes still surface.
+- Images below the cutoff are cleared without review, except a random sample kept as checks so the
+  model's mistakes still surface (auditBandRate of those scoring from negMaxScore up, where nearly
+  all misses are; auditLowRate below that).
 - Remaining images are laid out most-likely first.
 Until there are enough labelled examples, nothing is cleared; images are only sorted.
 """
@@ -37,45 +38,20 @@ def bootstrap_set(data_dir, training_branch, session):
     cache = os.path.join(data_dir, 'state', 'bootstrap_emb.json')
     rows = [json.loads(line) for line in open(src)]
     cached = read_json(cache)
-    if cached and cached.get('count') == len(rows) and cached.get('model') == ('fake' if session is None else 'real'):
+    model_key = 'fake' if session is None else getattr(session, 'name', 'real')
+    if cached and cached.get('count') == len(rows) and cached.get('model') == model_key:
         X = np.stack([dequantize(q, s) for q, s in cached['emb']])
     else:
         imgs = [Image.open(io.BytesIO(base64.b64decode(decrypt_str(r['image']).split(',', 1)[1]))) for r in rows]
         X = embed(session, imgs)
         with open(cache, 'w') as f:
-            json.dump({'count': len(rows), 'model': 'fake' if session is None else 'real',
+            json.dump({'count': len(rows), 'model': model_key,
                        'emb': [list(quantize(v)) for v in X]}, f)
     return X, np.array([int(r['label']) for r in rows])
 
 
-def pick_audit_rate(root, cfg):
-    """Share of cleared images kept as random checks, scaled to how often checks turn out to be hits.
-
-    The checks measure how many pepes/wojaks the model clears by mistake. When that's rare, a small
-    sample is enough to notice it getting worse, so the rate runs from auditMinRate (no hits) up to
-    auditRate (hit rate at or above auditFullRateAtHits). Based on the most recent reviewed checks,
-    up to auditWindow of them; with fewer than auditMinSample on record, the full rate is used.
-    """
-    hi = cfg.get('auditRate', 0.05)
-    lo = cfg.get('auditMinRate', hi)
-    full_at = cfg.get('auditFullRateAtHits', 0.02)
-    window, min_sample = cfg.get('auditWindow', 1000), cfg.get('auditMinSample', 300)
-    audits = hits = 0
-    for path in sorted(glob.glob(os.path.join(root, 'reviews', '*.json')), reverse=True):
-        r = read_json(path) or {}
-        if r.get('audits') is None:
-            continue
-        audits += r['audits']
-        hits += r.get('auditFlagged', 0)
-        if audits >= window:
-            break
-    if audits < min_sample:
-        return hi, {'audits': audits, 'hits': hits, 'note': 'too few checks on record; full rate'}
-    rate = lo + (hi - lo) * min(1.0, (hits / audits) / full_at)
-    return rate, {'audits': audits, 'hits': hits}
-
-
 CLASSIFIER_CACHE = os.environ.get('CLASSIFIER_CACHE', os.path.expanduser('~/.cache/4filter-classifier'))
+CATCH_LEVELS = (0.97, 0.98, 0.99, 0.995)
 _trained = {}
 
 
@@ -86,15 +62,18 @@ def trained_classifier(X, y, cfg, data_fp):
     changes when reviews or feedback land (a few times a day), so the result is kept in
     CLASSIFIER_CACHE (restored and saved by the workflow's Actions cache, never committed) and
     reused while the fingerprint of the labelled data and settings matches.
-    Returns (classifier, threshold, cleared_share, reused).
+    Returns (classifier, threshold, cleared_share, reused, levels); levels maps other catch rates to
+    their thresholds (for logging what a different catchRate would keep).
     """
     import sklearn
     name, catch = cfg.get('classifier', 'logreg'), cfg.get('catchRate', 0.98)
     # data_fp: digest of the stored training rows (common.load_training), identical on any machine;
     # hashing the decoded float vectors isn't, since they can differ in the last bit between CPUs.
-    fp = hashlib.sha256(json.dumps([data_fp, len(y), name, catch, sklearn.__version__]).encode()).hexdigest()
+    # The classifier's settings are part of it, so changing them retrains instead of reusing a stale one.
+    params = repr(sorted(make_classifier(name).get_params().items()))
+    fp = hashlib.sha256(json.dumps([data_fp, len(y), name, params, catch, sklearn.__version__, 2]).encode()).hexdigest()
     if fp in _trained:
-        return (*_trained[fp], True)
+        return (*_trained[fp][:3], True, _trained[fp][3])
     meta_path = os.path.join(CLASSIFIER_CACHE, 'meta.json')
     clf_path = os.path.join(CLASSIFIER_CACHE, 'classifier.pkl')
     meta = read_json(meta_path, {}) or {}
@@ -102,23 +81,31 @@ def trained_classifier(X, y, cfg, data_fp):
         try:
             with open(clf_path, 'rb') as f:
                 clf = pickle.load(f)
-            _trained[fp] = (clf, meta['threshold'], meta['clearedShare'])
+            _trained[fp] = (clf, meta['threshold'], meta['clearedShare'], meta.get('levels', {}))
             print('score: training set unchanged, reusing the trained classifier')
-            return (*_trained[fp], True)
+            return (*_trained[fp][:3], True, _trained[fp][3])
         except Exception as e:  # a broken cache only costs a retrain
             print(f'score: cached classifier unusable ({e}); retraining')
     t = time.time()
-    thr, cleared_share = pick_threshold(X, y, catch, name)
     clf = make_classifier(name).fit(X, y)
+    levels = {}
+    if hasattr(clf, 'oof_proba_'):  # out-of-fold scores come with the fit (common.PlattSVC)
+        thr, cleared_share = threshold_from_scores(clf.oof_proba_, y, catch)
+        levels = {str(c): round(threshold_from_scores(clf.oof_proba_, y, c)[0], 5) for c in CATCH_LEVELS}
+        clf.oof_proba_ = None  # not needed in the cached pickle
+    else:
+        thr, cleared_share = pick_threshold(X, y, catch, name)
     print(f'score: trained the classifier in {time.time() - t:.0f}s')
     os.makedirs(CLASSIFIER_CACHE, exist_ok=True)
     with open(clf_path, 'wb') as f:
         pickle.dump(clf, f)
+    with open(os.path.join(CLASSIFIER_CACHE, 'retrained'), 'w') as f:  # tells the workflow to save the cache
+        f.write(fp)
     with open(meta_path, 'w') as f:
-        json.dump({'fingerprint': fp, 'threshold': thr, 'clearedShare': cleared_share,
+        json.dump({'fingerprint': fp, 'threshold': thr, 'clearedShare': cleared_share, 'levels': levels,
                    'rows': int(len(y)), 'positives': int(np.sum(y)), 'trainedSeconds': round(time.time() - t)}, f)
-    _trained[fp] = (clf, thr, cleared_share)
-    return clf, thr, cleared_share, False
+    _trained[fp] = (clf, thr, cleared_share, levels)
+    return clf, thr, cleared_share, False, levels
 
 
 def pick_threshold(X, y, catch, clf_name='logreg'):
@@ -126,6 +113,12 @@ def pick_threshold(X, y, catch, clf_name='logreg'):
     for train, test in StratifiedKFold(n_splits=5, shuffle=True, random_state=0).split(X, y):
         clf = make_classifier(clf_name).fit(X[train], y[train])
         scores[test] = clf.predict_proba(X[test])[:, 1]
+    return threshold_from_scores(scores, y, catch)
+
+
+def threshold_from_scores(scores, y, catch):
+    """Cut-off that keeps `catch` of the known matches, from out-of-fold scores; and the share of
+    non-matches it clears."""
     pos = scores[y == 1]
     thr = float(np.quantile(pos, 1 - catch)) if catch < 1 else float(pos.min())
     cleared_share = float((scores[y == 0] < thr).mean())
@@ -143,7 +136,8 @@ def draw_sheets(items, thumbs, out_dir, cfg, first=1):
     names = []
     for s in range(0, len(items), per):
         chunk = items[s:s + per]
-        sheet = Image.new('RGB', (cols * tile, rows * (tile + label)), (27, 27, 27))
+        used_rows = (len(chunk) + cols - 1) // cols  # a part-filled last sheet is cropped to its rows
+        sheet = Image.new('RGB', (cols * tile, used_rows * (tile + label)), (27, 27, 27))
         d = ImageDraw.Draw(sheet)
         for i, it in enumerate(chunk):
             x, y = (i % cols) * tile, (i // cols) * (tile + label)
@@ -224,7 +218,7 @@ def add_to_history(data_dir, bid, info, keep):
             k = by_board.setdefault(it.get('board', '?'), [0, 0])  # [kept by the model, kept as checks]
             k[1 if it.get('audit') else 0] += 1
         line['model'] = {k: info[k] for k in ('images', 'autoCleared', 'audited', 'kept', 'threshold',
-                                              'nearKnown95', 'nearKnown95Kept') if k in info}
+                                              'nearKnown95', 'nearKnown95Kept', 'keptAtCatch') if k in info}
         line['model'].update(positives=info.get('trainingPositives'), negatives=info.get('trainingNegatives'),
                              keptByBoard=by_board)
         lines[i] = json.dumps(line, separators=(',', ':'))
@@ -243,6 +237,13 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
         print('score: nothing to score')
         return
     cfg = load_config(root)
+    # Image models no longer configured would otherwise ride along in the workflow's model cache.
+    from embed import CACHE
+    in_use = {cfg.get('embeddingModel', 'mobileclip_s0'), *cfg.get('shadowModels', [])}
+    for f in glob.glob(os.path.join(CACHE, '*_vision.onnx')):
+        if os.path.basename(f)[:-len('_vision.onnx')] not in in_use:
+            os.remove(f)
+            print(f'score: removed unused image model {os.path.basename(f)}')
     session = load_model(cfg.get('embeddingModel', 'mobileclip_s0'))
     shadows = []
     for name in cfg.get('shadowModels', []):
@@ -293,20 +294,28 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             'realPositives': real_pos, 'images': len(items)}
     keep = items
     if y.sum() >= cfg.get('minTrainingPositives', 50) and (y == 0).sum() >= cfg.get('minTrainingNegatives', 200):
-        clf, thr, cleared_share, reused = trained_classifier(X, y, cfg, data_fp)
+        clf, thr, cleared_share, reused, levels = trained_classifier(X, y, cfg, data_fp)
         info['classifierReused'] = reused
         scores = clf.predict_proba(E)[:, 1]
+        if levels:  # what other catch rates would have kept of this batch (choosing catchRate on real counts)
+            info['keptAtCatch'] = {c: int((scores >= t).sum()) for c, t in levels.items()}
         rng = random.Random(bid)
-        audit_rate, audit_basis = pick_audit_rate(root, cfg)
-        info['auditRate'] = round(audit_rate, 4)
-        info['auditBasis'] = audit_basis
+        # Random checks on cleared images, to catch and measure the model's misses. Most misses score
+        # just below the threshold, so that band (from negMaxScore up) is checked far more often than
+        # the near-zero scores below it; each check records its chance (auditP), so misses can still
+        # be estimated without bias (sum of 1/auditP over the checks that turn out to be matches).
+        band_rate, low_rate = cfg.get('auditBandRate', 0.05), cfg.get('auditLowRate', 0.001)
+        neg_floor = cfg.get('negMaxScore', 0.02)
+        info['auditRates'] = {'band': band_rate, 'low': low_rate, 'bandFrom': neg_floor}
         keep, cleared, audited = [], 0, 0
         for it, sc in zip(items, scores):
             it['score'] = round(float(sc), 4)
+            p_audit = band_rate if sc >= neg_floor else low_rate
             if sc >= thr:
                 keep.append(it)
-            elif rng.random() < audit_rate:
+            elif rng.random() < p_audit:
                 it['audit'] = True
+                it['auditP'] = p_audit
                 keep.append(it)
                 audited += 1
             else:
@@ -321,25 +330,6 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
             it['nearPos'] = round(float(v), 3)
         info['nearKnown95'] = int((near >= 0.95).sum())
         info['nearKnown95Kept'] = sum(1 for it in keep if it['nearPos'] >= 0.95 and not it.get('audit'))
-        # Confident non-matches (far below the cut-off, not kept as checks): remember their MD5s so
-        # the collector skips exact reposts without downloading them (expires after negRetentionDays).
-        neg_max = cfg.get('negMaxScore', 0.02)
-        neg_path = os.path.join(data_dir, 'state', 'negmd5.json')
-        neg = read_json(neg_path, {}) or {}
-        now_ms = int(time.time() * 1000)
-        added = 0
-        for it, sc in zip(items, scores):
-            if sc < neg_max and sc < thr and not it.get('audit'):  # never anything kept for review
-                for m in [it.get('md5')] + list(it.get('alsoMd5') or []):
-                    if m:
-                        neg[m] = now_ms
-                        added += 1
-        cap = cfg.get('maxNegMd5', 500000)
-        if len(neg) > cap:
-            neg = dict(sorted(neg.items(), key=lambda kv: kv[1])[-cap:])
-        with open(neg_path, 'w') as f:
-            json.dump(neg, f)
-        info['confidentNonMatchMd5sAdded'] = added
         info.update({'threshold': round(thr, 4), 'catchRate': cfg.get('catchRate', 0.98),
                      'expectedNonmatchesCleared': round(cleared_share, 3),
                      'autoCleared': cleared, 'audited': audited, 'kept': len(keep)})
@@ -349,7 +339,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
     # Shadow models: stored with the labels for model/evaluate.py, not used for sorting. Only images
     # kept for review ever get labels, so only those are embedded (the rest would be wasted time).
     kept_imgs = [thumbs[it['_key']] for it in keep]
-    for m in shadows:
+    for m in shadows if kept_imgs else []:
         name = m if isinstance(m, str) else m.name
         try:
             t = time.time()

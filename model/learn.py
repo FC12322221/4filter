@@ -2,6 +2,8 @@
 
 Label per image: 1 if the reviewer flagged it, 0 if passed over, None if marked "not sure" (the
 owner's later accept/reject in the browser settles those; see common.feedback_labels).
+Each row also keeps the item's model score, whether it was a random check ("audit", with the chance it
+had of being picked, "auditP") and its board, for measuring misses and evaluating models later.
 Images the model cleared without review never reach a sheet, so they are never used as labels.
 """
 import json
@@ -9,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import load_config, read_json, training_path  # noqa: E402
+from common import feedback_labels, load_config, read_json, training_path  # noqa: E402
 
 
 def main(root, data_dir):
@@ -30,6 +32,13 @@ def main(root, data_dir):
             label = 1 if it['n'] in flagged else (None if it['n'] in unsure else 0)
             row = {'id': f"{bid}-{it['n']}", 'q': it['emb'], 's': it['embScale'], 'label': label,
                    'm': (manifest.get('model') or {}).get('embeddingModel', 'mobileclip_s0')}
+            for k in ('score', 'board'):
+                if it.get(k) is not None:
+                    row[k] = it[k]
+            if it.get('audit'):
+                row['audit'] = True
+                if it.get('auditP') is not None:
+                    row['auditP'] = it['auditP']
             if it.get('embx'):
                 row['x'] = it['embx']  # shadow models' embeddings, for model/evaluate.py
             rows.append(row)
@@ -39,15 +48,28 @@ def main(root, data_dir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     old = [json.loads(line) for line in open(path)] if os.path.exists(path) else []
     allrows = old + rows
-    # Keep only the most recent rows of each kind, so the file stays far below GitHub's 100 MB limit
-    # (a file over it would make the data branch push fail).
+    # Keep only the most recent rows of each kind, so the file stays below GitHub's 100 MB limit (a
+    # file over it would make the data branch push fail). Rows the owner decided are never dropped:
+    # they are the most reliable labels, and the ones that correct the reviewer. The caps count each
+    # row by its label after his decisions, so a pick he rejected counts as a negative.
+    owner = feedback_labels(root)
+    effective = lambda r: owner.get(r['id'], r['label'])
     drop = set()
     for label, key, default in ((0, 'maxTrainingNegatives', 10000), (1, 'maxTrainingPositives', 20000),
                                 (None, 'maxTrainingUnsure', 2000)):
-        group = [r for r in allrows if r['label'] == label]
+        group = [r for r in allrows if effective(r) == label and r['id'] not in owner]
         keep_n = cfg.get(key, default)
         if len(group) > keep_n:
             drop |= set(id(r) for r in group[:-keep_n])
+    # Byte budget on top of the row caps: drop the oldest undecided rows until the file fits.
+    budget = cfg.get('maxTrainingBytes', 80_000_000)
+    size = sum(len(json.dumps(r)) + 1 for r in allrows if id(r) not in drop)
+    for r in allrows:
+        if size <= budget:
+            break
+        if id(r) not in drop and r['id'] not in owner:
+            drop.add(id(r))
+            size -= len(json.dumps(r)) + 1
     # Comparison-model embeddings (~0.7 KB each) only on the most recent rows: enough to compare models.
     # Models in keepShadowModels are kept on every row that has them: mobileclip_s0 carries the whole
     # labelled history (model/second_look.py and the browser model rely on it), and the rows labelled

@@ -1,27 +1,53 @@
-// Records a review: node record_review.mjs <batch-id> --flagged 1,2,3 --unsure 4,5
+// Records a review: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force]
+// Numbers may be separated by commas and/or spaces; "--flagged none" records a batch with no picks.
 // Reads the batch manifest from $DATA_DIR/batches/<batch>/ and writes reviews/<batch>.json and
 // candidates/<batch>.json (what the userscript's review screen shows).
+//
+// Also sends the owner the tiles the reviewer passed over but the model is confident about
+// (score >= config routeToOwnerScore, default 0.8): they become "not sure" picks marked model: true,
+// so a reviewer's miss reaches the owner instead of quietly becoming a negative label and a
+// "passed over" hash. If the owner has already decided this batch (feedback/<batch>.json exists), new
+// picks go to candidates/<batch>-added.json, which his review screen shows as a batch of its own.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data-branch'));
+const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+const usage = 'usage: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force]';
+const die = msg => { console.error(msg); process.exit(1); };
+
+// ---- arguments: strict, so a typo can't silently drop picks
 const [batch, ...rest] = process.argv.slice(2);
-const arg = name => {
-    const i = rest.indexOf(name);
-    return i >= 0 && rest[i + 1] ? rest[i + 1].split(',').map(s => Number(s.trim())).filter(Boolean) : [];
-};
-if (!batch) { console.error('usage: node record_review.mjs <batch-id> --flagged 1,2 --unsure 3'); process.exit(1); }
+if (!batch || batch.startsWith('--')) die(usage);
+const lists = { '--flagged': null, '--unsure': null };
+let force = false, current = null;
+for (const tok of rest) {
+    if (tok === '--force') { force = true; current = null; continue; }
+    if (tok in lists) { if (lists[tok]) die(`${tok} given twice`); lists[tok] = []; current = tok; continue; }
+    if (tok.startsWith('--')) die(`unknown option ${tok}\n${usage}`);
+    if (!current) die(`"${tok}" doesn't belong to --flagged or --unsure\n${usage}`);
+    for (const part of tok.split(',').map(s => s.trim()).filter(Boolean)) {
+        if (part === 'none') continue;
+        if (!/^\d+$/.test(part) || Number(part) < 1) die(`not a tile number: "${part}" (in ${current})`);
+        lists[current].push(Number(part));
+    }
+}
+if (!lists['--flagged']) die(`--flagged is required (use "--flagged none" for a batch with no picks)\n${usage}`);
+const allFlagged = [...new Set(lists['--flagged'])], allUnsure = [...new Set(lists['--unsure'] || [])];
 
 const manifest = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'batches', batch, 'manifest.json'), 'utf8'));
 const byN = new Map(manifest.items.map(i => [i.n, i]));
-// Layout A/B test: some images appear twice (manifest.dups). Answers on the second copy are kept
-// apart in dupAnswers, for ab_report.mjs, and don't change what is flagged.
+// Layout A/B test (older batches): some images appear twice (manifest.dups). Answers on the second
+// copy are kept apart in dupAnswers, for ab_report.mjs, and don't change what is flagged.
 const dupByN = new Map((manifest.dups || []).map(d => [d.n, d]));
-const allFlagged = arg('--flagged'), allUnsure = arg('--unsure');
+const bad = [...allFlagged, ...allUnsure].filter(n => !byN.has(n) && !dupByN.has(n));
+if (bad.length) die(`not in this batch: ${bad.join(',')}`);
+const overlap = allFlagged.filter(n => allUnsure.includes(n));
+if (overlap.length) die(`both flagged and unsure: ${overlap.join(',')}`);
 const flagged = allFlagged.filter(n => !dupByN.has(n)), unsure = allUnsure.filter(n => !dupByN.has(n));
-// If only the second copy of an image was flagged (or marked unsure), the image itself still counts:
-// a miss on one layout shouldn't lose the pick. dupAnswers below keeps both raw answers for the test.
+// If only the second copy of an image was flagged (or marked unsure), the image itself still counts.
 for (const d of dupByN.values()) {
     if (allFlagged.includes(d.n) && !flagged.includes(d.of)) { flagged.push(d.of); const i = unsure.indexOf(d.of); if (i >= 0) unsure.splice(i, 1); }
     else if (allUnsure.includes(d.n) && !flagged.includes(d.of) && !unsure.includes(d.of)) unsure.push(d.of);
@@ -30,10 +56,17 @@ const answer = n => allFlagged.includes(n) ? 'flagged' : allUnsure.includes(n) ?
 const dupAnswers = [...dupByN.values()].map(d => ({
     n: d.n, layout: d.layout, answer: answer(d.n), of: d.of, ofLayout: byN.get(d.of)?.layout, ofAnswer: answer(d.of),
 }));
-const bad = [...allFlagged, ...allUnsure].filter(n => !byN.has(n) && !dupByN.has(n));
-if (bad.length) { console.error('not in this batch:', bad.join(',')); process.exit(1); }
-const overlap = allFlagged.filter(n => allUnsure.includes(n));
-if (overlap.length) { console.error('both flagged and unsure:', overlap.join(',')); process.exit(1); }
+
+// ---- a batch with no picks although the model is sure of several: almost certainly a mistake
+const sure = manifest.items.filter(it => (it.score ?? 0) >= 0.98).map(it => it.n);
+if (!flagged.length && sure.length >= 3 && !force) {
+    die(`nothing flagged, but the model scores ${sure.length} tiles >= 0.98 (${sure.slice(0, 12).join(',')}${sure.length > 12 ? ',…' : ''}). Add --force if that's right.`);
+}
+
+// ---- tiles the reviewer passed over that the model is confident about go to the owner as "not sure"
+const routeAt = CONFIG.routeToOwnerScore ?? 0.8;
+const routed = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && (it.score ?? 0) >= routeAt).map(it => it.n);
+unsure.push(...routed);
 
 // Second look (model/second_look.py): which of the tiles it listed got a different answer from the
 // first pass, so the owner can see whether that step is catching anything.
@@ -41,34 +74,62 @@ const slPath = path.join('/tmp/4filter-view', batch, 'second-look.json');
 let secondLook;
 if (fs.existsSync(slPath)) {
     const sl = JSON.parse(fs.readFileSync(slPath, 'utf8'));
-    const before = n => sl.firstFlagged.includes(n) ? 'flagged' : sl.firstUnsure.includes(n) ? 'unsure' : 'none';
-    secondLook = { listed: sl.listed, changed: sl.listed.filter(n => before(n) !== answer(n)).map(n => ({ n, from: before(n), to: answer(n) })) };
+    if (sl.batch === batch) {
+        const before = n => sl.firstFlagged.includes(n) ? 'flagged' : sl.firstUnsure.includes(n) ? 'unsure' : 'none';
+        secondLook = { listed: sl.listed, changed: sl.listed.filter(n => before(n) !== answer(n)).map(n => ({ n, from: before(n), to: answer(n) })) };
+    }
 }
 
 fs.mkdirSync(path.join(ROOT, 'reviews'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'candidates'), { recursive: true });
-// Trend numbers (trend_report.mjs): how many images were random checks on the model ("audit") and
-// how many of those were flagged, and how many flagged images were near-identical to a pepe/wojak
-// labelled before (nearPos, the embedding similarity model/score.py stored): reposts the hash missed.
+// Trend numbers (trend_report.mjs): random checks on the model ("audit"), how many were flagged, and
+// an unbiased estimate of the matches the model cleared in this batch (each flagged check counts
+// 1/auditP: the chance it had of being picked, recorded by model/score.py); how many flagged images
+// were near-identical to a pepe/wojak labelled before (nearPos): reposts the hash missed.
 const isFlagged = it => flagged.includes(it.n);
+const audits = manifest.items.filter(it => it.audit);
 const trend = {
-    audits: manifest.items.filter(it => it.audit).length,
-    auditFlagged: manifest.items.filter(it => it.audit && isFlagged(it)).length,
+    audits: audits.length,
+    auditFlagged: audits.filter(isFlagged).length,
+    ...(audits.some(it => it.auditP) ? { auditMissEstimate: Math.round(audits.filter(isFlagged).reduce((s, it) => s + 1 / (it.auditP || 1), 0) * 10) / 10 } : {}),
     ...(manifest.items.some(it => it.nearPos != null)
         ? { flaggedNearKnown: manifest.items.filter(it => isFlagged(it) && it.nearPos >= 0.95).length } : {}),
 };
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
     batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
+    ...(routed.length ? { routedToOwner: routed } : {}),
     ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));
-const candidates = [...flagged, ...unsure].map(n => {
+const candidate = n => {
     const it = byN.get(n);
     return {
         id: `${batch}-${n}`, hash: it.hash, md5: [it.md5, ...(it.alsoMd5 || [])],
         board: it.board, thread: it.thread, post: it.post, tim: it.tim, ext: it.ext,
-        unsure: unsure.includes(n), preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
+        unsure: unsure.includes(n), ...(routed.includes(n) ? { model: true } : {}),
+        ...(it.score != null ? { score: it.score } : {}),
+        preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
     };
-});
-fs.writeFileSync(path.join(ROOT, 'candidates', batch + '.json'), JSON.stringify({ batch, candidates }));
+};
+const picks = [...flagged, ...unsure];
+const candPath = path.join(ROOT, 'candidates', batch + '.json');
+const decided = fs.existsSync(path.join(ROOT, 'feedback', batch + '.json'));
+let note = '';
+if (decided && fs.existsSync(candPath)) {
+    // The owner has already decided this batch; his screen won't show it again. Picks he hasn't seen go
+    // to <batch>-added.json, shown as a batch of its own; the decided file stays as he saw it.
+    const seen = new Set(JSON.parse(fs.readFileSync(candPath, 'utf8')).candidates.map(c => c.id));
+    const addedPath = path.join(ROOT, 'candidates', `${batch}-added.json`);
+    const added = fs.existsSync(addedPath) ? JSON.parse(fs.readFileSync(addedPath, 'utf8')).candidates : [];
+    const known = new Set([...seen, ...added.map(c => c.id)]);
+    const fresh = picks.filter(n => !known.has(`${batch}-${n}`)).map(candidate).map(c => { delete c.layout; return c; });
+    if (fresh.length) {
+        if (fs.existsSync(path.join(ROOT, 'feedback', `${batch}-added.json`))) die(`${batch}-added.json was decided too; make a new file by hand`);
+        fs.writeFileSync(addedPath, JSON.stringify({ batch: `${batch}-added`, candidates: added.concat(fresh) }));
+        note = `; the owner already decided this batch, so ${fresh.length} new pick(s) went to candidates/${batch}-added.json`;
+    } else note = '; the owner already decided this batch and saw every pick';
+} else {
+    fs.writeFileSync(candPath, JSON.stringify({ batch, candidates: picks.map(candidate) }));
+}
 console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure` +
-    (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : ''));
+    (routed.length ? ` (${routed.length} of them passed over but scored >= ${routeAt} by the model: sent to the owner)` : '') +
+    (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : '') + note);

@@ -53,12 +53,14 @@ directly. After a first pass over a batch, run `model/second_look.py` with your 
 tiles where your pass disagrees with his decisions or with a confident model, and saves a sheet showing
 each one beside the closest image he approved and the closest one he rejected:
 
-- a tile near-identical (similarity >= 0.95) to an image he judged gets his answer, for that picture only;
+- a tile near-identical (similarity >= 0.95) to an image he approved gets flagged, for that picture only;
 - a tile you passed over that resembles something he approved, or that the model is confident about,
   deserves a careful second look: those are where first-pass misses turn up.
 
 Change only what the second look convinces you of, then record. `record_review.mjs` stores which
-listed tiles changed, so the owner can see whether the step is catching anything.
+listed tiles changed, so the owner can see whether the step is catching anything. Tiles you still pass
+over that the model scores 0.8 or more are sent to the owner as "not sure" automatically (marked as the
+model's call), so he settles them rather than either of you guessing.
 
 ## Sheet layouts (A/B test)
 

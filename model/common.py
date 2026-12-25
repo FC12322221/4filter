@@ -90,6 +90,70 @@ def load_training(root, data_dir, model='mobileclip_s0', fingerprint=False):
 CLASSIFIERS = ('logreg', 'logreg_strong', 'logreg_weak', 'svm_rbf', 'mlp', 'knn')
 
 
+def platt_fit(d, y):
+    """Platt's sigmoid fit (with his target smoothing): P(match | d) = 1 / (1 + exp(a*d + b)).
+    The same fit scikit-learn's CalibratedClassifierCV(method='sigmoid') makes."""
+    from scipy.optimize import minimize
+    d, y = np.asarray(d, float), np.asarray(y)
+    n1, n0 = int((y == 1).sum()), int((y == 0).sum())
+    t = np.where(y == 1, (n1 + 1.0) / (n1 + 2.0), 1.0 / (n0 + 2.0))
+
+    def loss(ab):
+        z = ab[0] * d + ab[1]
+        # -log P(t) for P = 1/(1+e^z): log(1+e^z) - (1-t)*z, written stably
+        lp = np.logaddexp(0, z)
+        g = 1 / (1 + np.exp(-z)) - (1 - t)  # d loss / d z
+        return float(np.sum(lp - (1 - t) * z)), np.array([np.sum(g * d), np.sum(g)])
+    ab0 = np.array([0.0, np.log((n0 + 1.0) / (n1 + 1.0))])
+    r = minimize(loss, ab0, jac=True, method='L-BFGS-B')
+    return float(r.x[0]), float(r.x[1])
+
+
+class PlattSVC:
+    """RBF support vector classifier with Platt-scaled probabilities, calibrated on its own 5-fold
+    out-of-fold decision values. Equivalent to CalibratedClassifierCV(SVC, method='sigmoid', cv=5,
+    ensemble=False), which this replaced, in 6 SVC fits instead of 6 per call; and its out-of-fold
+    probabilities (oof_proba_) give score.py its threshold without the 30 more fits that a separate
+    cross-validation took. Checked on the 8,084 mobileclip_b rows of 2026-12-25: same threshold to
+    within 0.001 and the same cleared share (0.695)."""
+
+    def __init__(self, C=4.0, folds=5, n_jobs=-1):
+        self.C, self.folds, self.n_jobs = C, folds, n_jobs
+
+    def get_params(self, deep=False):
+        return {'C': self.C, 'folds': self.folds, 'n_jobs': self.n_jobs}
+
+    def set_params(self, **p):
+        for k, v in p.items():
+            setattr(self, k, v)
+        return self
+
+    def _svc(self):
+        from sklearn.svm import SVC
+        return SVC(C=self.C, kernel='rbf', class_weight='balanced', random_state=0)
+
+    def fit(self, X, y):
+        from sklearn.model_selection import StratifiedKFold, cross_val_predict
+        y = np.asarray(y)
+        cv = StratifiedKFold(n_splits=self.folds, shuffle=True, random_state=0)
+        d = cross_val_predict(self._svc(), X, y, cv=cv, method='decision_function', n_jobs=self.n_jobs)
+        self.a_, self.b_ = platt_fit(d, y)
+        self.oof_proba_ = self._sigmoid(d)
+        self.svc_ = self._svc().fit(X, y)
+        self.classes_ = self.svc_.classes_
+        return self
+
+    def _sigmoid(self, d):
+        return 1 / (1 + np.exp(self.a_ * np.asarray(d) + self.b_))
+
+    def predict_proba(self, X):
+        p = self._sigmoid(self.svc_.decision_function(X))
+        return np.column_stack([1 - p, p])
+
+    def predict(self, X):
+        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+
+
 def make_classifier(name='logreg'):
     """A scikit-learn classifier with predict_proba, by config name (see CLASSIFIERS)."""
     from sklearn.linear_model import LogisticRegression
@@ -100,11 +164,7 @@ def make_classifier(name='logreg'):
     if name == 'logreg_weak':
         return LogisticRegression(C=0.5, class_weight='balanced', max_iter=5000)
     if name == 'svm_rbf':
-        # Platt-scaled probabilities, built the supported way (SVC(probability=True) is deprecated).
-        from sklearn.calibration import CalibratedClassifierCV
-        from sklearn.svm import SVC
-        return CalibratedClassifierCV(SVC(C=4.0, kernel='rbf', class_weight='balanced', random_state=0),
-                                      method='sigmoid', cv=5, ensemble=False)
+        return PlattSVC(C=4.0)
     if name == 'mlp':
         from sklearn.neural_network import MLPClassifier
         return MLPClassifier(hidden_layer_sizes=(256,), alpha=1e-3, early_stopping=True, max_iter=300, random_state=0)

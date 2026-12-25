@@ -45,9 +45,8 @@ const seen = loadSeen();                                 // md5 -> time last see
 let queue = readJson(statePath('queue.json'), []);       // [{md5, board, tim, thread, post, count, t}]
 const stats = readJson(statePath('stats.json'), {});
 const cleared = readJson(statePath('cleared.json'), {});  // hash -> timestamp: reviewed and not flagged
-// MD5s the model scored far below its cut-off (written by model/score.py). Exact reposts of these are
-// skipped without downloading, for CONFIG.negRetentionDays, so preference changes catch up after that.
-const negMd5 = readJson(statePath('negmd5.json'), {});
+// (state/negmd5.json, a list of confidently cleared MD5s, was retired on 2026-12-25: every entry was
+// also in `seen`, which reposts keep fresh, so it only cost ~9 MB of state per run. Removed below.)
 
 // seen: every file handled before, by MD5, with the time it was last seen; reposts refresh it, so
 // files that keep coming back stay remembered. Stored as state/seen/<YYYYMMDD>.txt, one MD5 per line,
@@ -153,12 +152,16 @@ function matchesList(w, list, limit = CONFIG.hammingDistance) {
 // "Already filtered": within knownDistance if set, else hammingDistance. It should equal the
 // userscript's Hamming distance setting (15), since anything within that is hidden in the browser.
 const matchesKnown = w => matchesList(w, knownWords, CONFIG.knownDistance ?? CONFIG.hammingDistance);
-const matchesRejected = w => matchesList(w, rejectedWords);
+// Near-blank hashes (mostly white or mostly dark images) and the looser distance would let one rejected
+// screenshot skip unrelated white-background drawings; same rules as the passed-over list below.
+let rejectedInformative = null;
+const matchesRejected = w => matchesList(w, rejectedInformative ||= rejectedWords.filter(informativeWords), CONFIG.clearedDistance);
 
 // Images already reviewed and passed over. Near-blank hashes (mostly white or mostly dark images,
 // e.g. text screenshots) are left out, and a stricter distance is used, so a passed-over
 // screenshot can't hide a white-background wojak drawing.
-const isInformative = hex => { const w = hexToWords(hex); let ones = 0; for (const x of w) ones += popcount32(x); return ones > 56 && ones < 200; };
+function informativeWords(w) { let ones = 0; for (const x of w) ones += popcount32(x); return ones > 56 && ones < 200; }
+const isInformative = hex => informativeWords(hexToWords(hex));
 let clearedWords = null;
 function matchesCleared(w) {
     clearedWords ||= Object.keys(cleared).map(hexToWords);
@@ -204,7 +207,7 @@ async function getJson(url, ifModifiedSince) {
     await throttle('api');
     const headers = { ...HEADERS };
     if (ifModifiedSince) headers['If-Modified-Since'] = ifModifiedSince;
-    const r = await fetch(url, { headers });
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
     metrics.apiRequests++;
     if (r.status === 304) { metrics.api304++; return { notModified: true }; }
     if (r.status === 404) return { gone: true };
@@ -214,7 +217,7 @@ async function getJson(url, ifModifiedSince) {
 
 async function getImage(url) {
     await throttle('img');
-    const r = await fetch(url, { headers: HEADERS });
+    const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(30000) });
     metrics.imgRequests++;
     if (!r.ok) { await r.body?.cancel(); throw Object.assign(new Error(`HTTP ${r.status} for ${url}`), { status: r.status }); }
     const buf = Buffer.from(await r.arrayBuffer());
@@ -255,27 +258,35 @@ async function scanBoard(board) {
     const st = stats[board] ||= { runs: 0, threadsFetched: 0, postsWithImages: 0, newImages: 0, alreadyFiltered: 0, queued: 0, reviewed: 0, flagged: 0 };
     st.runs++;
 
-    // Slow boards: if the last few polls found almost nothing new, only poll once a day.
+    // Slow trial boards: if the last few polls found few new files per hour, poll less often.
+    // Established boards are always polled.
     const recent = st.recentNew || [];
-    const quiet = recent.length >= CONFIG.quietPolls && recent.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold);
-    if (quiet && st.lastPolled && NOW - st.lastPolled < CONFIG.quietIntervalHours * 3600e3) {
+    if (isQuiet(board, st) && st.lastPolled && NOW - st.lastPolled < CONFIG.quietIntervalHours * 3600e3) {
         log(`/${board}/: quiet board, skipped until ${CONFIG.quietIntervalHours}h after its last poll`);
         return;
     }
+    const hoursSincePoll = st.lastPolled ? Math.max(0.1, (NOW - st.lastPolled) / 3600e3) : 1;
+    const notePoll = n => {
+        (st.recentNew = recent).push(n); st.recentNew = st.recentNew.slice(-10);
+        (st.recentHours ||= []).push(Math.round(hoursSincePoll * 100) / 100); st.recentHours = st.recentHours.slice(-10);
+    };
     st.lastPolled = NOW;
     const queuedBefore = st.queued;
 
     // The catalog lists every live thread with its image count, in one request. Threads whose
     // image count hasn't gone up since last time (text-only replies) are not re-read.
     const list = await getJson(`${API}/${board}/catalog.json`, bs.lastModified);
-    if (list.notModified) { log(`/${board}/: nothing changed since last run`); (st.recentNew = recent).push(0); st.recentNew = st.recentNew.slice(-10); return; }
+    if (list.notModified) { log(`/${board}/: nothing changed since last run`); notePoll(0); return; }
     bs.lastModified = list.lastModified;
 
     const live = {};
     for (const page of list.json) for (const t of page.threads) live[t.no] = { images: t.images || 0, opImage: !!t.tim, entry: t };
+    // A thread is re-read if its image count went up, or if its last replies show an image newer than
+    // the last post handled (the count can stand still when other images were deleted).
+    const newestImage = no => Math.max(0, ...(live[no].entry.last_replies || []).filter(p => p.tim).map(p => p.no));
     const changed = Object.keys(live).filter(no => {
         const prev = bs.threads[no];
-        return !prev || typeof prev !== 'object' || live[no].images > prev.images;
+        return !prev || typeof prev !== 'object' || live[no].images > prev.images || (prev.last && newestImage(no) > prev.last);
     });
     st.threadsSkippedNoNewImages = (st.threadsSkippedNoNewImages || 0) + Object.keys(live).length - changed.length;
     log(`/${board}/: ${Object.keys(live).length} threads, ${changed.length} with new images`);
@@ -305,9 +316,12 @@ async function scanBoard(board) {
         const imgs = (e.last_replies || []).filter(p => p.tim);
         const isNew = !prev || typeof prev !== 'object';
         const need = isNew ? live[no].images : live[no].images - prev.images;
-        if (need > imgs.length || need < 0) return false;
+        // Images newer than the last post handled; when that's known, every one of them is taken
+        // (deleted images elsewhere in the thread make the count difference smaller than this).
+        const fresh = !isNew && prev.last ? imgs.filter(p => p.no > prev.last) : imgs.slice(Math.max(0, imgs.length - need));
+        if (need > fresh.length) return false;  // more new images than the catalog shows: read the thread
         if (isNew) addPost({ ...e, resto: 0 }, no);
-        for (const p of imgs.slice(imgs.length - need)) addPost(p, no);
+        for (const p of fresh) addPost(p, no);
         return true;
     };
     const threadEntry = no => {
@@ -337,7 +351,7 @@ async function scanBoard(board) {
         inc(board, 'files');
         const lastSeen = seen.get(item.md5);
         if (lastSeen) { inc(board, 'seen'); noteRepostAge(lastSeen); seen.set(item.md5, NOW); continue; }
-        if (decisions.md5s.has(item.md5) || negMd5[item.md5]) {
+        if (decisions.md5s.has(item.md5)) {
             seen.set(item.md5, NOW);
             st.skippedByMd5 = (st.skippedByMd5 || 0) + 1; metrics.skippedByMd5 = (metrics.skippedByMd5 || 0) + 1;
             inc(board, 'md5');
@@ -349,8 +363,18 @@ async function scanBoard(board) {
         st.queued++;
         inc(board, 'queued');
     }
-    (st.recentNew = recent).push(st.queued - queuedBefore);
-    st.recentNew = st.recentNew.slice(-10);
+    notePoll(st.queued - queuedBefore);
+}
+
+// A trial board is quiet when its last CONFIG.quietPolls polls queued fewer than CONFIG.quietThreshold
+// new files per hour between polls (polls recorded before hours were kept count as an hour each).
+function isQuiet(board, st) {
+    if (CONFIG.boards.includes(board)) return false;
+    const k = CONFIG.quietPolls, n = (st.recentNew || []).slice(-k);
+    if (n.length < k) return false;
+    const h = (st.recentHours || []).slice(-k);
+    const hours = n.reduce((sum, _, i) => sum + (h[h.length - n.length + i] ?? 1), 0);
+    return n.reduce((a, b) => a + b, 0) / Math.max(hours, 0.1) < CONFIG.quietThreshold;
 }
 
 /* ------------------------------------------------------------------ 2. hash, filter, build sheets */
@@ -417,7 +441,8 @@ async function buildBatch(page) {
     // everything else is most-reposted first, up to the cap.
     const priority = new Set(CONFIG.priorityBoards || []);
     const isCatalog = q => q.op && priority.has(q.board);
-    queue.sort((a, b) => isCatalog(b) - isCatalog(a) || b.count - a.count || a.t - b.t);
+    const trialOrder = (a, b) => TRIAL.has(a.board) && TRIAL.has(b.board) ? (a.md5 < b.md5 ? -1 : a.md5 > b.md5 ? 1 : 0) : 0;
+    queue.sort((a, b) => isCatalog(b) - isCatalog(a) || b.count - a.count || a.t - b.t || trialOrder(a, b));
     const items = [];
     const cap = CONFIG.maxReviewPerRun;
     let capped = 0;     // reviewable images counted against the cap
@@ -461,12 +486,13 @@ async function buildBatch(page) {
     const CHUNK = IMG_CONCURRENCY * 8;
     let pos = 0;
     while (pos < queue.length) {
-        const chunk = [];
+        const chunk = [], inChunk = {};
         while (pos < queue.length && chunk.length < CHUNK) {
             const q = queue[pos++];
-            if (trialFull(q)) { seen.set(q.md5, NOW); trialDropped++; inc(q.board, 'trialDrop'); continue; }
+            if (TRIAL.has(q.board) && (trialTaken[q.board] || 0) + (inChunk[q.board] || 0) >= trialCap) { trialDropped++; inc(q.board, 'trialDrop'); continue; }
             if (!isCatalog(q) && capped >= cap) { remaining.push(q); continue; }
-            if (deadThreads.has(threadKey(q))) { seen.set(q.md5, NOW); deadSkipped++; inc(q.board, 'dead'); continue; }
+            if (deadThreads.has(threadKey(q))) { deadSkipped++; inc(q.board, 'dead'); continue; }
+            inChunk[q.board] = (inChunk[q.board] || 0) + 1;
             chunk.push(q);
         }
         const results = await pool(chunk, fetchAndHash, IMG_CONCURRENCY);
@@ -474,9 +500,9 @@ async function buildBatch(page) {
             const q = chunk[k], r = results[k];
             if (!isCatalog(q) && capped >= cap && !r.failed && !r.dead) { remaining.push(q); continue; }
             if (r.retry) { retried++; inc(q.board, 'retry'); remaining.push(q); continue; }
-            seen.set(q.md5, NOW);
             if (r.dead) { deadSkipped++; inc(q.board, 'dead'); continue; }
             if (r.failed) { failed++; inc(q.board, 'failed'); continue; }
+            seen.set(q.md5, NOW);
             const st = stats[q.board];
             const w = hexToWords(r.res.hash);
             if (matchesKnown(w)) { skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++; continue; }
@@ -491,7 +517,7 @@ async function buildBatch(page) {
         }
     }
     // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
-    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; seen.set(q.md5, NOW); trialDropped++; inc(q.board, 'trialDrop'); return false; });
+    queue = remaining.filter(q => { if (!TRIAL.has(q.board)) return true; trialDropped++; inc(q.board, 'trialDrop'); return false; });
     Object.assign(metrics, { failed, retried, deadSkipped, deadThreads: deadThreads.size, trialBoards: TRIAL.size, trialDropped });
 
     // Collapse near-duplicates within the batch: accepting one hash covers the others anyway.
@@ -558,7 +584,9 @@ function applyReviews() {
                 const st = stats[it.board] ||= {};
                 st.reviewed = (st.reviewed || 0) + 1;
                 if (flagged.has(it.n)) st.flagged = (st.flagged || 0) + 1;
-                else if (!unsure.has(it.n) && isInformative(it.hash)) cleared[it.hash] = NOW;
+                // Passed over: near-copies are skipped from now on. Not when the model was fairly sure it
+                // was a match: that's where reviewer misses are, and the next copy deserves another look.
+                else if (!unsure.has(it.n) && isInformative(it.hash) && !((it.score ?? 0) >= (CONFIG.clearedMaxScore ?? 0.5))) cleared[it.hash] = NOW;
             }
         }
         fs.rmSync(path.join(batchesDir, id), { recursive: true, force: true });
@@ -580,8 +608,6 @@ function pruneSeen() {
         for (const [k, t] of seen) if (drop.has(day(t))) seen.delete(k);
     }
     for (const [k, t] of Object.entries(cleared)) if (t < cutoff) delete cleared[k];
-    const nCutoff = NOW - (CONFIG.negRetentionDays || 60) * 86400e3;
-    for (const [k, t] of Object.entries(negMd5)) if (t < nCutoff) delete negMd5[k];
     const qCutoff = NOW - CONFIG.queueRetentionDays * 86400e3;
     queue = queue.filter(q => q.t >= qCutoff);
 }
@@ -659,7 +685,7 @@ async function main() {
     writeJson(statePath('threads.json'), threadsState);
     saveSeen();
     writeJson(statePath('cleared.json'), cleared);
-    writeJson(statePath('negmd5.json'), negMd5);
+    fs.rmSync(statePath('negmd5.json'), { force: true });
     writeJson(statePath('queue.json'), queue);
     const jobStart = Number(process.env.JOB_START || 0) * 1000;
     stats._boards = Object.fromEntries(BOARDS.map(b => {
@@ -672,7 +698,7 @@ async function main() {
             scanMinutes: Math.round((st.scanSeconds || 0) / 6) / 10,
             matchesPerScanMinute: st.scanSeconds ? Math.round(100 * (st.flagged || 0) / (st.scanSeconds / 60)) / 100 : null,
             ...(TRIAL.has(b) ? { trial: true } : {}),
-            quiet: !!(st.recentNew && st.recentNew.length >= CONFIG.quietPolls && st.recentNew.slice(-CONFIG.quietPolls).every(n => n < CONFIG.quietThreshold)),
+            quiet: isQuiet(b, st),
         }];
     }));
     stats._lastRun = {

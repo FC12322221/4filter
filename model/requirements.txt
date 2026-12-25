@@ -1,0 +1,6 @@
+# Python packages for the collector's model steps (.github/workflows/collect.yml).
+onnxruntime
+pillow
+numpy
+scikit-learn
+cryptography

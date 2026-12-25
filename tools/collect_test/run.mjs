@@ -1,0 +1,138 @@
+// End-to-end test of collect.mjs against a mock 4chan (JSON API and thumbnail CDN on localhost), in
+// Chromium (collect.mjs's BROWSER=chromium test mode; production hashes in Firefox).
+//   node tools/collect_test/run.mjs
+// Checks: established boards are polled every run (never "quiet"), trial boards are capped, images
+// dropped by the cap or lost to a dead thread are not marked seen (a repost elsewhere is processed),
+// a new image is found in a thread whose image count didn't change because another was deleted, and
+// the retired negmd5.json is removed.
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const WORK = fs.mkdtempSync('/tmp/collect-test-');
+let failures = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++; };
+
+// ---- a copy of the repository's collector with a small test configuration
+for (const f of ['collect.mjs', 'lib/secret.mjs']) { fs.mkdirSync(path.dirname(path.join(WORK, f)), { recursive: true }); fs.copyFileSync(f === 'collect.mjs' && process.env.COLLECT_MJS ? process.env.COLLECT_MJS : path.join(REPO, f), path.join(WORK, f)); }
+const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'config.json'), 'utf8'));
+Object.assign(cfg, { boards: ['est'], priorityBoards: [], trialAllWorksafe: true, trialCapPerRun: 5, excludeBoards: [], scanBudgetMinutes: 5, quietPolls: 3, quietThreshold: 5 });
+fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(cfg));
+for (const d of ['data', 'feedback', 'candidates', 'reviews']) fs.mkdirSync(path.join(WORK, d), { recursive: true });
+// collect.mjs imports playwright as a module: use the repository's copy, or wherever Node finds it.
+fs.mkdirSync(path.join(WORK, 'node_modules'), { recursive: true });
+const pw = (() => { try { return path.dirname(createRequire(path.join(REPO, 'x.js')).resolve('playwright/package.json')); } catch { return null; } })();
+if (pw) fs.symlinkSync(pw, path.join(WORK, 'node_modules', 'playwright'));
+fs.writeFileSync(path.join(WORK, 'data/filters.txt'), '');
+const DATA = path.join(WORK, 'data-branch'); fs.mkdirSync(path.join(DATA, 'state'), { recursive: true });
+fs.writeFileSync(path.join(DATA, 'state/negmd5.json'), '{"x":1}');
+
+// ---- thumbnails: distinct synthetic images (so their hashes differ), made with Pillow
+const IMGDIR = path.join(WORK, 'img');
+execFileSync('python3', ['-c', `
+import os, random
+from PIL import Image, ImageDraw
+out = ${JSON.stringify(IMGDIR)}; os.makedirs(out, exist_ok=True); r = random.Random(3)
+for i in range(400):
+    im = Image.new('RGB', (r.randint(120, 250), r.randint(120, 250)), tuple(r.randrange(256) for _ in range(3)))
+    d = ImageDraw.Draw(im)
+    for _ in range(8):
+        x, y = r.randrange(im.width), r.randrange(im.height)
+        d.rectangle([x, y, x + r.randint(20, 90), y + r.randint(20, 90)], fill=tuple(r.randrange(256) for _ in range(3)))
+    im.save(os.path.join(out, f'{i}.jpg'), quality=85)
+`]);
+
+// ---- the mock 4chan
+let tim = 1700000000000;
+const img = () => { const t = tim++; return { tim: t, ext: '.jpg', md5: `md5-${t}==`, file: (t - 1700000000000) % 400 }; };
+const boards = { est: { threads: new Map() }, trl: { threads: new Map() } };
+let postNo = 1000;
+function addThread(b, nImages) {
+    const no = postNo++, op = { no, resto: 0, ...img() };
+    const posts = [op];
+    for (let i = 1; i < nImages; i++) posts.push({ no: postNo++, resto: no, ...img() });
+    boards[b].threads.set(no, posts);
+    return no;
+}
+function addReply(b, no, withImage = true, md5) {
+    const p = { no: postNo++, resto: no, ...(withImage ? img() : {}) };
+    if (md5) p.md5 = md5;
+    boards[b].threads.get(no).push(p); return p;
+}
+const thumbFile = new Map();
+const catalog = b => [{ page: 1, threads: [...boards[b].threads].map(([no, posts]) => {
+    const imgs = posts.filter(p => p.tim && !p.filedeleted);
+    for (const p of imgs) thumbFile.set(`${b}/${p.tim}`, p.file);
+    return { ...posts[0], images: imgs.length - 1, replies: posts.length - 1, last_replies: posts.slice(1).slice(-5) };
+}) }];
+const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    let m;
+    if (u.pathname === '/api/boards.json') return res.end(JSON.stringify({ boards: [{ board: 'est', ws_board: 1 }, { board: 'trl', ws_board: 1 }] }));
+    if ((m = u.pathname.match(/^\/api\/(\w+)\/catalog\.json$/)) && boards[m[1]]) return res.end(JSON.stringify(catalog(m[1])));
+    if ((m = u.pathname.match(/^\/api\/(\w+)\/thread\/(\d+)\.json$/))) {
+        const posts = boards[m[1]]?.threads.get(Number(m[2]));
+        if (!posts) { res.statusCode = 404; return res.end(); }
+        for (const p of posts) if (p.tim) thumbFile.set(`${m[1]}/${p.tim}`, p.file);
+        return res.end(JSON.stringify({ posts: posts.filter(p => !p.filedeleted) }));
+    }
+    if ((m = u.pathname.match(/^\/img\/(\w+)\/(\d+)s\.jpg$/))) {
+        const f = thumbFile.get(`${m[1]}/${m[2]}`);
+        if (f == null) { res.statusCode = 404; return res.end(); }
+        res.setHeader('Content-Type', 'image/jpeg'); return res.end(fs.readFileSync(path.join(IMGDIR, `${f}.jpg`)));
+    }
+    res.statusCode = 404; res.end();
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+// Asynchronous, so this process can keep answering the collector's requests.
+const run = label => new Promise((resolve, reject) => {
+    execFile('node', ['collect.mjs'], { cwd: WORK, encoding: 'utf8', env: { ...process.env,
+        DATA_DIR: DATA, BROWSER: 'chromium', FOURCHAN_API: `${base}/api`, FOURCHAN_IMG: `${base}/img`,
+        API_GAP_MS: '0', IMG_GAP_MS: '0', FILTER_KEY: 'test-passphrase' } }, (err, out, errOut) => {
+        fs.writeFileSync(path.join(WORK, `log-${label}.txt`), out + (errOut || ''));
+        err ? reject(Object.assign(err, { out, errOut })) : resolve(out);
+    });
+});
+const seenSet = () => new Set(fs.readdirSync(path.join(DATA, 'state/seen')).flatMap(f => fs.readFileSync(path.join(DATA, 'state/seen', f), 'utf8').split('\n').filter(Boolean)));
+const batches = () => fs.existsSync(path.join(DATA, 'batches')) ? fs.readdirSync(path.join(DATA, 'batches')) : [];
+const manifestMd5s = () => new Set(batches().flatMap(b => JSON.parse(fs.readFileSync(path.join(DATA, 'batches', b, 'manifest.json'), 'utf8')).items.flatMap(i => [i.md5, ...(i.alsoMd5 || [])])));
+
+// Run 1: an established board with 3 threads, a trial board with 12 images (cap 5).
+const e1 = addThread('est', 4), e2 = addThread('est', 3); addThread('est', 2);
+const t1 = addThread('trl', 6); addThread('trl', 6);
+await run('1');
+const s1 = seenSet(), m1 = manifestMd5s();
+const trlAll = [...boards.trl.threads.values()].flat().filter(p => p.tim).map(p => p.md5);
+const trlIn = trlAll.filter(x => m1.has(x)), trlOut = trlAll.filter(x => !m1.has(x));
+check(trlIn.length === 5, `trial board capped at 5 images (${trlIn.length} of ${trlAll.length} in the batch)`);
+check(trlOut.length > 0 && trlOut.every(x => !s1.has(x)), `the ${trlOut.length} trial images dropped by the cap are not marked seen`);
+check([...boards.est.threads.values()].flat().every(p => m1.has(p.md5) || s1.has(p.md5)), 'every established-board image was processed');
+check(!fs.existsSync(path.join(DATA, 'state/negmd5.json')), 'the retired negmd5.json was removed');
+
+// A dropped trial image is reposted on the established board: it must now be processed.
+const reposted = trlOut[0];
+addReply('est', e1, true, reposted);
+// Thread e2: one image deleted and one new posted, so the image count stays the same.
+const e2posts = boards.est.threads.get(e2); e2posts[1].filedeleted = 1;
+const fresh = addReply('est', e2, true);
+await run('2');
+const m2 = manifestMd5s(), s2 = seenSet();
+check(m2.has(reposted) || s2.has(reposted), 'a repost of an image the cap had dropped is processed');
+check(m2.has(fresh.md5), 'a new image is found in a thread whose image count stayed the same (another image deleted)');
+
+// Runs 3-5 in quick succession with almost nothing new: the established board is still polled each time.
+let polled = 0;
+for (let i = 3; i <= 5; i++) { addReply('est', e1, i === 4); const out = await run(String(i)); if (!/\/est\/: quiet board/.test(out)) polled++; }
+check(polled === 3, `the established board was polled in all 3 quiet runs (${polled})`);
+const stats = JSON.parse(fs.readFileSync(path.join(DATA, 'state/stats.json'), 'utf8'));
+check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === stats.est.recentNew.length, 'hours between polls are recorded with the new-file counts');
+
+server.close();
+console.log(failures ? `${failures} check(s) failed (logs in ${WORK})` : `all checks passed (logs in ${WORK})`);
+process.exit(failures ? 1 : 0);

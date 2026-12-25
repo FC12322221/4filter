@@ -6,8 +6,9 @@ decisions, so the reviewer can look again before recording.
         --flagged 1,2,3 [--unsure 4,5]
 
 Listed:
-- tiles not flagged (or marked unsure) that are near-identical to an image the owner approved, and
-  tiles flagged or marked unsure that are near-identical to one he rejected (similarity >= 0.95);
+- tiles not flagged (or marked unsure) that are near-identical to an image the owner approved
+  (similarity >= 0.95). The opposite rule (a flagged tile near-identical to a rejection) was dropped:
+  checked on his decisions to 2026-12-25, he approved all 4 later copies of images he had rejected;
 - tiles passed over (neither flagged nor unsure) that resemble an image the owner approved
   (similarity >= 0.85, and closer to it than to anything he rejected) or that the model scored >= 0.8. On the 10 batches of 2026-12-24 this listed
   17 of 568 tiles, and about 8 of them turned out to be pepes/wojaks the first pass had missed.
@@ -17,7 +18,8 @@ Flagged tiles that merely resemble a rejection are not listed: tested on the own
 12-21 to 12-23, that rule caught none of his later rejections (they are one-offs; his approvals
 outnumber them 25 to 1).
 
-Writes <out>/second-look.jpg (tile | closest approval | closest rejection) and <out>/second-look.json
+Writes <out>/second-look.jpg (tile | closest approval | closest rejection; with more than 7 rows also
+second-look-2.jpg and so on, so each sheet stays legible) and <out>/second-look.json
 (the first-pass answers and the tiles listed; record_review.mjs stores which listed tiles changed).
 <out> defaults to /tmp/4filter-view/<batch-id>; it must be outside the repository.
 """
@@ -106,7 +108,8 @@ def cell(im, caption, font):
 
 def main(root, data_dir, bid, argv):
     out =os.path.abspath(argv[argv.index('--out') + 1]) if '--out' in argv else os.path.join('/tmp/4filter-view', bid)
-    if out.startswith(os.path.abspath(root) + os.sep):
+    real_root = os.path.realpath(root)
+    if os.path.realpath(out) == real_root or os.path.realpath(out).startswith(real_root + os.sep):
         sys.exit('out-dir must be outside the repository')
     manifest = read_json(os.path.join(data_dir, 'batches', bid, 'manifest.json'))
     items = {it['n']: it for it in manifest['items']}
@@ -144,8 +147,6 @@ def main(root, data_dir, bid, argv):
         reason = None
         if answer != 'flagged' and ys >= IDENTICAL and ys >= ns:
             reason = 'owner approved a near-identical copy'
-        elif answer != 'passed' and ns >= IDENTICAL and ns > ys:
-            reason = 'owner rejected a near-identical copy'
         elif answer == 'passed' and ys >= APPROVED_LIKE and ys >= ns:
             reason = 'resembles an owner approval'
         elif answer == 'passed' and score >= MODEL_SURE:
@@ -177,13 +178,20 @@ def main(root, data_dir, bid, argv):
                      cell(prev.get(x['approvedId']), f"he approved  {x['approvedSim']:.2f}", font),
                      cell(prev.get(x['rejectedId']) if x['rejectedId'] else None,
                           f"he rejected  {x['rejectedSim']:.2f}", font)])
-    sheet = Image.new('RGB', (3 * CELL + 8, len(rows) * (CELL + 24)), (60, 60, 60))
-    for r, row in enumerate(rows):
-        for c, im in enumerate(row):
-            sheet.paste(im, (c * (CELL + 4), r * (CELL + 24)))
-    path = os.path.join(out, 'second-look.jpg')
-    sheet.save(path, quality=88)
-    print(path)
+    # At most 7 rows a sheet: a taller image gets scaled down when viewed, and the cells become too
+    # small to judge.
+    for old in os.listdir(out):
+        if old.startswith('second-look') and old.endswith('.jpg'):
+            os.remove(os.path.join(out, old))
+    for page, start in enumerate(range(0, len(rows), 7), 1):
+        chunk = rows[start:start + 7]
+        sheet = Image.new('RGB', (3 * CELL + 8, len(chunk) * (CELL + 24)), (60, 60, 60))
+        for r, row in enumerate(chunk):
+            for c, im in enumerate(row):
+                sheet.paste(im, (c * (CELL + 4), r * (CELL + 24)))
+        path = os.path.join(out, 'second-look.jpg' if page == 1 else f'second-look-{page}.jpg')
+        sheet.save(path, quality=88)
+        print(path)
 
 
 if __name__ == '__main__':

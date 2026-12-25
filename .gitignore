@@ -1,3 +1,11 @@
 node_modules
 data-branch/
 __pycache__/
+# Decrypted review images must never be committed (the repository is public)
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+second-look*
+.claude/

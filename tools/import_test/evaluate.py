@@ -18,7 +18,7 @@ from PIL import Image
 
 ROOT, DATA, WORK, OUT = sys.argv[1:5]
 sys.path.insert(0, os.path.join(ROOT, 'model'))
-from common import dequantize, feedback_labels, load_config, quantize  # noqa: E402
+from common import dequantize, feedback_labels, load_config, quantize, row_vector  # noqa: E402
 from embed import embed, load_model  # noqa: E402
 from secret import encrypt_str  # noqa: E402
 
@@ -62,7 +62,10 @@ def informative(b):
 items = json.load(open(os.path.join(WORK, 'list.json')))
 hashes = json.load(open(os.path.join(WORK, 'hashes.json')))
 items = [it for it in items if str(it['i']) in hashes]
-model = load_model(cfg.get('embeddingModel', 'mobileclip_s0'))
+# Both sides in mobileclip_s0 terms: every labelled row keeps that embedding (the sorting model
+# changed to mobileclip_b on 2026-12-25 and covers only the rows labelled since).
+MODEL = 'mobileclip_s0'
+model = load_model(MODEL)
 E = []
 for s in range(0, len(items), 512):
     imgs = [Image.open(os.path.join(WORK, 'thumbs', f"{it['i']}.jpg")).convert('RGB') for it in items[s:s + 512]]
@@ -80,12 +83,11 @@ for p in glob.glob(os.path.join(ROOT, 'candidates', '*.json')):
 rows = []
 for line in open(os.path.join(DATA, 'state', 'training.jsonl')):
     r = json.loads(line)
-    if r.get('m', 'mobileclip_s0') != 'mobileclip_s0':
-        continue
+    v = row_vector(r, MODEL)
     lab = over.get(r['id'], r['label'])
-    if lab is None:
+    if v is None or lab is None:
         continue
-    rows.append((r['id'], int(lab), dequantize(r['q'], r['s']), r['id'] in over))
+    rows.append((r['id'], int(lab), v, r['id'] in over))
 ids = np.array([r[0] for r in rows])
 lab = np.array([r[1] for r in rows])
 V = np.stack([r[2] for r in rows])

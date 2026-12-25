@@ -43,14 +43,22 @@ FORMAT = 1
 
 
 def live_decisions(root):
-    """The owner's decisions on the live model's calls: (id, vector, label), latest decision per image."""
-    out = {}
+    """The owner's decisions on the live model's calls: (id, vector, label), latest decision per image.
+    A later decision on the same image replaces an earlier one; one with label null (an undo) withdraws it."""
+    found = []
     for path in sorted(glob.glob(os.path.join(root, 'feedback', 'live-*.json'))):
-        for d in (read_json(path, {}) or {}).get('decisions', []):
-            e, lab = d.get('emb'), d.get('label')
-            if not e or lab not in (0, 1) or (d.get('model') or MODEL) != MODEL:
-                continue
-            out['live-' + str(d.get('md5') or d.get('hash'))] = (dequantize(e[0], e[1]), int(lab))
+        for i, d in enumerate((read_json(path, {}) or {}).get('decisions', [])):
+            found.append((str(d.get('at') or ''), path, i, d))
+    out = {}
+    for _, _, _, d in sorted(found, key=lambda x: x[:3]):
+        key = 'live-' + str(d.get('md5') or d.get('hash'))
+        if d.get('label') is None:
+            out.pop(key, None)
+            continue
+        e, lab = d.get('emb'), d.get('label')
+        if not e or lab not in (0, 1) or (d.get('model') or MODEL) != MODEL:
+            continue
+        out[key] = (dequantize(e[0], e[1]), int(lab))
     return [(k, v, l) for k, (v, l) in out.items()]
 
 
@@ -105,7 +113,7 @@ def main(root, data_dir):
     out_dir = os.path.join(data_dir, 'live')
     out_path = os.path.join(out_dir, 'model.json')
     X, y, data_fp, n_live = load(root, data_dir)
-    fp = hashlib.sha256(json.dumps([FORMAT, data_fp, SEEDS, hide_prec, blur_prec]).encode()).hexdigest()
+    fp = hashlib.sha256(json.dumps([FORMAT, data_fp, SEEDS, hide_prec, blur_prec, 'encoder-sha256']).encode()).hexdigest()
     old = read_json(out_path, {}) or {}
     if old.get('fingerprint') == fp:
         print('live_export: labels unchanged, model.json kept')
@@ -132,11 +140,29 @@ def main(root, data_dir):
         return 1 / (1 + np.exp(-z))
     sample = X[:200]
     gap = float(np.abs(np.mean([run(n, sample) for n in nets], axis=0) - ensemble_proba(models, sample)).max())
+    if gap > 0.01:
+        print(f'live_export: float16 weights change scores by up to {gap:.4f}; not publishing (model.json kept)')
+        return
+    # The image model the browser downloads must be the file the server embeds with: its SHA-256 lets
+    # the userscript check what it got (Hugging Face's "main" can change under the same URL).
+    enc_sha, enc_size = None, None
+    try:
+        from embed import CACHE
+        enc_path = os.path.join(CACHE, f'{MODEL}_vision.onnx')
+        if os.path.exists(enc_path):
+            h = hashlib.sha256()
+            with open(enc_path, 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    h.update(block)
+            enc_sha, enc_size = h.hexdigest(), os.path.getsize(enc_path)
+    except Exception as e:  # the checksum is a safeguard, never a reason not to publish
+        print(f'live_export: no checksum for the image model ({e})')
     doc = {
         'format': FORMAT, 'fingerprint': fp, 'trainedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'version': fp[:12],
         'encoder': {'name': MODEL, 'url': 'https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model.onnx',
-                    'input': 'pixel_values', 'output': 'image_embeds', 'size': 256, 'mean': None, 'std': None},
+                    'input': 'pixel_values', 'output': 'image_embeds', 'size': 256, 'mean': None, 'std': None,
+                    **({'sha256': enc_sha, 'bytes': enc_size} if enc_sha else {})},
         'labels': {'rows': int(len(y)), 'positives': int(y.sum()), 'live': n_live},
         'thresholds': {'hide': hide, 'blur': blur},
         'estimated': {'hidePrecision': hide_prec, 'hideRecall': round(hide_recall, 3),

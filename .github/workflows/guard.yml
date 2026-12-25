@@ -17,4 +17,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node check_no_images.mjs candidates feedback reviews data lookup
+      # The whole tree: a decrypted sheet or preview could land anywhere by mistake.
+      - run: node check_no_images.mjs .
