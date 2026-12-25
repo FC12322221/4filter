@@ -255,7 +255,7 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
         score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shadows)
 
 
-def hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep):
+def hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep, shadows=(), thumbs=None):
     """The image model as referee for the new hash (collect.mjs measures it; see lib/hash2.mjs): for
     images the old hash filtered ("probes") and new images whose new hash is near an accepted one
     ("near"), the embedding similarity to that entry's source image (0.95 or more is almost always the
@@ -265,29 +265,44 @@ def hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_d
     if not probes and not near:
         return
     model = cfg.get('embeddingModel', 'mobileclip_s0')
+    # Sources labelled before the sorting model changed may have only mobileclip_s0 embeddings (every row
+    # has those): compare in that model's terms then.
+    s0 = next((m for m in shadows if (m if isinstance(m, str) else m.name).endswith('mobileclip_s0')), None)
     want = {p['src'] for p in probes} | {it['v2']['id'] for it in near}
-    src = {}
+    src, src0 = {}, {}
     path = training_path(data_dir)
     for line in open(path) if os.path.exists(path) else []:
         rid = line[8:line.index('"', 8)] if line.startswith('{"id": "') else None
         if rid in want:
-            v = row_vector(json.loads(line), model)
+            r = json.loads(line)
+            v = row_vector(r, model)
             if v is not None:
                 src[rid] = v
+            elif s0 is not None and row_vector(r, 'mobileclip_s0') is not None:
+                src0[rid] = row_vector(r, 'mobileclip_s0')
+    emb0 = lambda imgs: embed(None if isinstance(s0, str) else s0, imgs) if imgs else []
     day = time.strftime('%Y-%m-%d', time.gmtime())
     out = []
     if probes:
-        P = embed(session, [Image.open(os.path.join(thumbs_dir, bid, f"probe-{p['i']}.jpg")) for p in probes])
-        for p, v in zip(probes, P):
+        pimgs = [Image.open(os.path.join(thumbs_dir, bid, f"probe-{p['i']}.jpg")) for p in probes]
+        P = embed(session, pimgs)
+        old = [k for k, p in enumerate(probes) if p['src'] in src0]
+        P0 = dict(zip(old, emb0([pimgs[k] for k in old])))
+        for k, (p, v) in enumerate(zip(probes, P)):
             s = src.get(p['src'])
+            cos = round(float(v @ s), 3) if s is not None else (round(float(P0[k] @ src0[p['src']]), 3) if k in P0 else None)
             out.append({'t': day, 'kind': 'probe', 'batch': bid, 'entry': p['entry'], 'src': p['src'], 'd1': p['d1'], 'd2': p['d2'], 'q2': p['q2'],
-                        'cos': None if s is None else round(float(v @ s), 3)})
+                        'cos': cos, **({'cosModel': 'mobileclip_s0'} if s is None and k in P0 else {})})
     kept = {id(it) for it in keep}
+    old = [it for it in near if it['v2']['id'] not in src and it['v2']['id'] in src0]
+    N0 = {id(it): v for it, v in zip(old, emb0([thumbs[it['_key']] for it in old]))}
     for it in near:
         s = src.get(it['v2']['id'])
+        cos = round(float(E[pos_of[id(it)]] @ s), 3) if s is not None else \
+            (round(float(N0[id(it)] @ src0[it['v2']['id']]), 3) if id(it) in N0 else None)
         out.append({'t': day, 'kind': 'near', 'batch': bid, 'md5': it.get('md5'), 'd2': it['v2']['d'], 'entry': it['v2']['e'], 'src': it['v2']['id'],
-                    'q2': it.get('q2'), 'score': it.get('score'), 'kept': id(it) in kept,
-                    'cos': None if s is None else round(float(E[pos_of[id(it)]] @ s), 3)})
+                    'q2': it.get('q2'), 'score': it.get('score'), 'kept': id(it) in kept, 'cos': cos,
+                    **({'cosModel': 'mobileclip_s0'} if s is None and id(it) in N0 else {})})
     with open(os.path.join(data_dir, 'state', 'v2_eval.jsonl'), 'a') as f:
         for r in out:
             f.write(json.dumps(r) + '\n')
@@ -409,7 +424,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
                                         'owner': o.get('kind'), **({'x': o['embx']} if o.get('embx') else {})}) + '\n')
         print(f'score: {len(owner)} image(s) you decided on in the browser embedded for training')
         manifest['owner'] = [{k: v for k, v in o.items() if k not in ('emb', 'embScale', 'embx')} for o in manifest['owner']]
-    hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep)
+    hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep, shadows, thumbs)
     for old in glob.glob(os.path.join(bdir, 'sheet-*.jpg*')):
         os.remove(old)
     keep, dups, sheets = lay_out(keep, thumbs, bdir, cfg, bid)
