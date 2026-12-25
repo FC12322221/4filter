@@ -11,16 +11,10 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
   on image embeddings and lays the rest out as numbered contact sheets on the `data` branch.
 - Contact sheets are reviewed (`record_review.mjs`), the picks are confirmed in the userscript, and
   the decisions in `feedback/` retrain the classifier.
-- **Live model** (userscript setting, off by default): thumbnails that aren't on the list are judged in
-  the browser by the collector's image model (mobileclip_s0, via onnxruntime-web, vendored in
-  `userscript/vendor/`) and a small classifier `model/live_export.py` trains on every label and
-  publishes as `live/model.json` on the data branch. It blurs, or hides, what it thinks is pepe/wojak;
-  your ✓/✗ on its calls are saved as `feedback/live-<day>.json` (embeddings, no images, the day but not
-  the time) and train it. The image model runs in a background worker when the page allows one (else on
-  the page), only when an image needs judging, and is unloaded after two idle minutes; downloaded files
-  are checked against their SHA-256; images judged before are re-scored from cached embeddings when the
-  classifier changes. `tools/live_test/` runs it end to end in Chromium with stand-ins for 4chan, GitHub
-  and the models, and also tests the review screen.
+- What you do on the page (the hide button, un-filter and Remove hash in the corner pop-up, list edits)
+  is saved as `feedback/live-<day>.json` (MD5 and hash, the day but not the time) and counts like a
+  review decision. `tools/userscript_test/` runs the userscript end to end in Chromium with stand-ins for
+  4chan and GitHub.
 
 ## Encryption
 
@@ -45,7 +39,7 @@ Hashes, embeddings, board/thread numbers and review decisions are stored in the 
   (`tools/prune_previews.mjs`, `.github/workflows/prune-previews.yml`): they were 94% of `candidates/`.
 - `data` branch (overwritten every run): collector state, unreviewed batches and `lists/hashes.txt`, the
   whole list as decided so far: `data/filters.txt`, accepted candidates, and your decisions in the browser
-  (`feedback/live-<day>.json`: the hide button, un-filter, Remove hash and ✓/✗ on live-model calls; the
+  (`feedback/live-<day>.json`: the hide button, un-filter and Remove hash; the
   latest decision on a hash wins). The collector treats that list as already filtered, and the userscript
   adds new entries from it every 6 hours, so every browser ends up with the same list. `state/history.jsonl`
   keeps one line per run (per-board counts and the model's numbers) for about a year, so trends survive

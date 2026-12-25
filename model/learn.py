@@ -72,7 +72,7 @@ def main(root, data_dir):
             size -= len(json.dumps(r)) + 1
     # Comparison-model embeddings (~0.7 KB each) only on the most recent rows: enough to compare models.
     # Models in keepShadowModels are kept on every row that has them: mobileclip_s0 carries the whole
-    # labelled history (model/second_look.py and the browser model rely on it), and the rows labelled
+    # labelled history (model/second_look.py relies on it), and the rows labelled
     # before mobileclip_b became the sorting model keep their mobileclip_b embeddings as training data.
     kept = [r for r in allrows if id(r) not in drop]
     shadow_keep = cfg.get('maxShadowRows', 8000)

@@ -732,6 +732,7 @@ async function main() {
     saveSeen();
     writeJson(statePath('cleared.json'), cleared);
     fs.rmSync(statePath('negmd5.json'), { force: true });
+    fs.rmSync(path.join(DATA_DIR, 'live'), { recursive: true, force: true }); // the browser model's classifier, retired 2026-12-25
     writeJson(statePath('queue.json'), queue);
     const jobStart = Number(process.env.JOB_START || 0) * 1000;
     stats._boards = Object.fromEntries(BOARDS.map(b => {
