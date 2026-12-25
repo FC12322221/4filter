@@ -40,8 +40,14 @@ Hashes, embeddings, board/thread numbers and review decisions are stored in the 
   boards; with `trialAllWorksafe`, every other work-safe board is on trial (at most `trialCapPerRun`
   images per run reach review) until it's added to `boards` or to `excludeBoards`. Adult boards are
   never added automatically. Board scanning stops after `scanBudgetMinutes` and resumes next run.
-- `data/filters.txt`: accepted hashes. `candidates/`, `reviews/`, `feedback/`: one file per batch.
-- `data` branch (overwritten every run): collector state and unreviewed batches. `state/history.jsonl`
+- `data/filters.txt`: accepted hashes. `candidates/`, `reviews/`, `feedback/`: one file per batch. Stored
+  previews are dropped from batches decided more than `previewRetentionDays` (30) days ago, weekly
+  (`tools/prune_previews.mjs`, `.github/workflows/prune-previews.yml`): they were 94% of `candidates/`.
+- `data` branch (overwritten every run): collector state, unreviewed batches and `lists/hashes.txt`, the
+  whole list as decided so far: `data/filters.txt`, accepted candidates, and your decisions in the browser
+  (`feedback/live-<day>.json`: the hide button, un-filter, Remove hash and ✓/✗ on live-model calls; the
+  latest decision on a hash wins). The collector treats that list as already filtered, and the userscript
+  adds new entries from it every 6 hours, so every browser ends up with the same list. `state/history.jsonl`
   keeps one line per run (per-board counts and the model's numbers) for about a year, so trends survive
   the branch being overwritten. `DATA_DIR=data-branch node trend_report.mjs [--week] [--board pol]`
   shows whether exact reposts, near-copies and review work are changing over time.

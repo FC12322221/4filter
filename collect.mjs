@@ -10,6 +10,7 @@
 //   $DATA_DIR/state/seen/<day>.txt      MD5s already handled, one file per UTC day last seen
 //   $DATA_DIR/state/queue.json          new images waiting for a batch slot
 //   $DATA_DIR/state/stats.json          per-board numbers
+//   $DATA_DIR/lists/hashes.txt          the whole list as decided so far, for the userscript on every device
 //   $DATA_DIR/batches/<batch>/          sheet-NN.jpg.enc + manifest.json, removed once reviewed
 //
 // Everything image-bearing written to the repository is encrypted with FILTER_KEY (lib/secret.mjs):
@@ -108,7 +109,6 @@ function loadDecisions() {
         const cands = readJson(path.join(cDir, f), null);
         if (cands) for (const c of cands.candidates) { pending.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); }
     }
-    if (!decidedFiles.size) return { accepted, rejected, pending, md5s };
     for (const f of decidedFiles) {
         const fb = readJson(path.join(fbDir, f), null);
         const cands = readJson(path.join(cDir, f), null);
@@ -118,14 +118,47 @@ function loadDecisions() {
         // Rejections judged from unreadable previews aren't used to suppress anything.
         if (!fb.ignoreRejections) for (const r of fb.rejected || []) { const c = byId.get(r.id); if (c) { rejected.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
     }
-    return { accepted, rejected, pending, md5s };
+    // Your decisions in the browser have the last word on a hash (see loadBrowserDecisions).
+    const browser = loadBrowserDecisions(fbDir);
+    for (const m of browser.md5s) md5s.add(m);
+    const browserYes = [...browser.byHash].filter(([, l]) => l === 1).map(([h]) => h);
+    const browserNo = [...browser.byHash].filter(([, l]) => l === 0).map(([h]) => h);
+    // The list as decided so far (published as lists/hashes.txt): data/filters.txt, accepted candidates
+    // and what you filtered in the browser, minus every hash whose latest browser decision is "don't".
+    const list = [...new Set([...loadHashes(path.join(ROOT, 'data', 'filters.txt')), ...accepted, ...browserYes])]
+        .filter(h => /^[0-9a-f]{64}$/.test(h) && browser.byHash.get(h) !== 0);
+    return {
+        accepted, pending, md5s, list, browserYes, browserNo,
+        rejected: [...rejected.filter(h => browser.byHash.get(h) !== 1), ...browserNo],
+    };
+}
+// feedback/live-<day>.json, written by the userscript: {decisions: [{md5, hash, label, kind, at}]}.
+// label 1 = filter it, 0 = don't, null = an undo of an earlier decision on that image. kind: "live" (✓/✗
+// on the live model's calls; also when missing), "manual" (the hide button), "unfilter" (shown again from
+// the corner panel: the image's own hash), "removehash" (a stored hash taken off the list). The latest
+// decision per hash counts (by day, then file, then order in the file).
+function loadBrowserDecisions(fbDir) {
+    const found = [];
+    if (fs.existsSync(fbDir)) for (const f of fs.readdirSync(fbDir).filter(n => /^live-.*\.json$/.test(n)).sort()) {
+        const doc = readJson(path.join(fbDir, f), null);
+        (Array.isArray(doc?.decisions) ? doc.decisions : []).forEach((d, i) => { if (d && typeof d === 'object') found.push([String(d.at || ''), f, i, d]); });
+    }
+    found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) || a[2] - b[2]);
+    const byHash = new Map(), hashOfMd5 = new Map(), md5s = new Set();
+    for (const [, , , d] of found) {
+        const md5 = typeof d.md5 === 'string' && d.md5 ? d.md5 : null;
+        let hash = typeof d.hash === 'string' ? d.hash.trim().toLowerCase() : '';
+        if (!/^[0-9a-f]{64}$/.test(hash)) hash = (md5 && hashOfMd5.get(md5)) || ''; // an undo may name only the file
+        if (md5 && hash) hashOfMd5.set(md5, hash);
+        if (md5 && (d.label === 0 || d.label === 1)) md5s.add(md5);
+        if (!hash) continue;
+        if (d.label === 0 || d.label === 1) byHash.set(hash, d.label);
+        else if (d.label == null) byHash.delete(hash);
+    }
+    return { byHash, md5s };
 }
 const decisions = loadDecisions();
-const knownHashes = [...new Set([
-    ...loadHashes(path.join(ROOT, 'data', 'filters.txt')),
-    ...decisions.accepted,
-    ...decisions.pending,
-])];
+const knownHashes = [...new Set([...decisions.list, ...decisions.pending])];
 const rejectedWords = [...new Set(decisions.rejected)].map(h => hexToWordsEarly(h));
 function hexToWordsEarly(hex) { const w = new Uint32Array(8); for (let i = 0; i < 8; i++) w[i] = parseInt(hex.substr(i * 8, 8), 16) >>> 0; return w; }
 
@@ -296,7 +329,9 @@ async function scanBoard(board) {
     // aren't counted as new posts or as reposts in the trend history.
     const lastPost = {};
     const addPost = (p, no) => {
-        if (!p.tim || !p.md5 || p.filedeleted || p.spoiler) return;
+        // Spoilered images are included: 4chan still makes their real thumbnail (<tim>s.jpg), and the
+        // userscript (2.3.0 on) hashes spoilered posts by that thumbnail, so their hashes match.
+        if (!p.tim || !p.md5 || p.filedeleted) return;
         const prevLast = bs.threads[no]?.last;
         if (prevLast && p.no <= prevLast) { inc(board, 'reread'); return; }
         lastPost[no] = Math.max(lastPost[no] || 0, p.no);
@@ -612,6 +647,16 @@ function pruneSeen() {
     queue = queue.filter(q => q.t >= qCutoff);
 }
 
+// lists/hashes.txt: the whole list as decided so far, sorted, one per line (an unchanged list leaves the
+// file byte-identical). The userscript adds new entries from it to its own list, so a hash accepted or
+// filtered in one browser reaches the others, and a fresh install gets the whole list.
+function writeList() {
+    const dir = path.join(DATA_DIR, 'lists');
+    fs.mkdirSync(dir, { recursive: true });
+    const list = [...new Set(decisions.list)].sort();
+    fs.writeFileSync(path.join(dir, 'hashes.txt'), list.length ? list.join('\n') + '\n' : '');
+}
+
 /* ------------------------------------------------------------------ trend history */
 
 // state/history.jsonl: one compact line per run, kept for CONFIG.historyMaxRuns runs (default 9000,
@@ -649,8 +694,9 @@ function writeHistory(stats) {
 
 async function main() {
     encryptStr('check'); // fail now, not after an hour of work, if FILTER_KEY is missing
-    log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length}; established boards: ${CONFIG.boards.join(', ')}`);
-    stats._reviewAccuracy = { accepted: decisions.accepted.length, rejected: decisions.rejected.length };
+    log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.browserYes.length} filtered in the browser, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length} (${decisions.browserNo.length} in the browser); established boards: ${CONFIG.boards.join(', ')}`);
+    stats._reviewAccuracy = { accepted: decisions.accepted.length, rejected: decisions.rejected.length, browserFilter: decisions.browserYes.length, browserDont: decisions.browserNo.length };
+    writeList();
     applyReviews();
     let t0 = Date.now();
     await loadBoards();

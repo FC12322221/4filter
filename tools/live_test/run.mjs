@@ -23,7 +23,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 // ---- fake servers (answer GM_xmlhttpRequest calls made by the userscript)
 const hits = {};
 const feedbackFiles = {};
-const fake = { classifier: 'model.json', badEncoder: false }; // what the fake servers hand out
+const fake = { classifier: 'model.json', badEncoder: false, list: null }; // what the fake servers hand out
 const repoFiles = {};                                            // the fake repo's main: path -> text
 const git = { head: 'c0', trees: [], commits: [], puts: [] };
 function serve(method, url, headers, body) {
@@ -35,6 +35,12 @@ function serve(method, url, headers, body) {
         return { status: 200, headers: { etag }, body: fs.readFileSync(path.join(FIX, fake.classifier)) };
     }
     if (u.host === 'raw.githubusercontent.com' && u.pathname === '/FC12322221/4filter/main/userscript/vendor/ort-1.31.1-wasm-classic.js') return { status: 200, body: Buffer.from(ORT) };
+    if (u.host === 'raw.githubusercontent.com' && u.pathname === '/FC12322221/4filter/data/lists/hashes.txt') {
+        if (fake.list == null) return { status: 404, body: Buffer.from('404: Not Found') };
+        const etag = '"l' + fake.list.length + '"';
+        if (headers && headers['If-None-Match'] === etag) return { status: 304, headers: { etag } };
+        return { status: 200, headers: { etag }, body: Buffer.from(fake.list) };
+    }
     if (u.host === 'cdn.jsdelivr.net' && u.pathname.endsWith('/ort-wasm-simd-threaded.wasm')) return { status: 200, body: fs.readFileSync(WASM) };
     if (u.host === 'huggingface.co' && u.pathname.endsWith('/vision_model.onnx')) {
         const b = Buffer.from(fs.readFileSync(path.join(FIX, 'encoder.onnx')));
@@ -256,6 +262,7 @@ await p3.evaluate(ORT);
 await p3.addScriptTag({ content: USERSCRIPT });
 await p3.waitForFunction(() => document.querySelectorAll('img[data-fourfilter-ahash]').length > 0, null, { timeout: 30000 });
 await p3.waitForTimeout(1500);
+const pageHashes = await p3.evaluate(() => [...document.querySelectorAll('a.fileThumb > img')].map(i => i.getAttribute('data-fourfilter-ahash')));
 const r4 = await p3.evaluate(i => ({ state: LIVE.state, judged: LIVE.judged, okHidden: document.querySelector(`#pc${1000 + i}`).classList.contains('hidden'),
     others: [...document.querySelectorAll('div.postContainer')].filter(pc => pc.classList.contains('hidden')).length, blurred: document.querySelectorAll('.fourfilter-live-blurred').length }), okIdx);
 const fetched3 = Object.keys(hits).filter(k => (hits[k] || 0) !== (before3[k] || 0) && !k.includes('/contents/'));
@@ -324,6 +331,69 @@ check(r4.okHidden && r4.others === 1, 'live model off: the hash list still hides
     const list = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
     check(list.length === 5, `the 5 accepted hashes went on the list (${list.length})`);
     await ctx.close();
+}
+
+// ---- run 7: decisions in the browser are saved, and the repository's list is synced in
+{
+    const H = i => pageHashes[i];
+    const other = 'ab'.repeat(32);
+    fake.list = [H(4), H(6), other].sort().join('\n') + '\n';
+    for (const k of Object.keys(feedbackFiles)) delete feedbackFiles[k];
+    const ctx = await freshContext();
+    const st = { settings: { liveMode: 'off', githubRepo: 'FC12322221/4filter', githubToken: 'test-token', showNewFilterPopup: true, syncList: true },
+                 filteredImageHashes: [H(3)] };
+    const pg = await ctx.newPage();
+    await pg.route('https://boards.4chan.org/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: page4chan() }));
+    await pg.route('https://i.4cdn.org/**', r => {
+        const f = path.join(FIX, path.basename(new URL(r.request().url()).pathname));
+        return fs.existsSync(f) ? r.fulfill({ status: 200, contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body: fs.readFileSync(f) }) : r.fulfill({ status: 404 });
+    });
+    await pg.goto('https://boards.4chan.org/pol/thread/1');
+    await pg.evaluate(GM_SHIM(st));
+    await pg.evaluate(ORT);
+    await pg.addScriptTag({ content: USERSCRIPT });
+    await pg.waitForFunction(() => (GM_getValue('listSync', {}).at || 0) > 0, null, { timeout: 30000 });
+    const hiddenIdx = () => pg.evaluate(() => [...document.querySelectorAll('div.postContainer')].map((pc, i) => pc.classList.contains('hidden') ? i : -1).filter(i => i >= 0));
+    const s1 = await pg.evaluate(() => ({ list: GM_getValue('filteredImageHashes', []), sync: GM_getValue('listSync', {}) }));
+    check(s1.list.length === 1 && s1.sync.leftOff === 3 && (await hiddenIdx()).join() === '3',
+        `first sync on an existing list adds nothing and sets the ${s1.sync.leftOff} differences aside (they may be hashes you removed)`);
+    await pg.evaluate(() => syncList({ force: true, takeLeftOff: true }));
+    const s2 = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
+    check(s2.length === 4 && (await hiddenIdx()).join() === '3,4,6', `"Add the 3 left off" added them, and the page hid the 2 matching images at once (${(await hiddenIdx()).join(' ')})`);
+    // Remove hash (corner panel) on the image hidden by H(3); the hide button on image 8; then undo that.
+    await pg.click('#fourfilter-new-filter-panel .item:first-child .removehash');
+    await pg.dblclick('#pc1008 .fourfilter-hide-button');
+    const pend1 = await pg.evaluate(() => GM_getValue('liveDecisions', []));
+    await pg.click('#fourfilter-undo-toast button');
+    const pend2 = await pg.evaluate(() => GM_getValue('liveDecisions', []));
+    const kinds = pend1.map(d => d.kind + ':' + d.label).sort().join(' ');
+    check(kinds === 'manual:1 removehash:0 unfilter:0' && pend1.every(d => !d.emb && /^\d{4}-\d\d-\d\d$/.test(d.at) && !('board' in d)),
+        `hide button, un-filter and Remove hash are queued as decisions, without embedding, time or board (${kinds})`);
+    const undo = pend2.find(d => d.label === null);
+    check(!!undo && undo.md5 === 'md5-1008==' && undo.hash === H(8) && !pend2.some(d => d.kind === 'manual'), 'undoing the hide replaced its decision with a withdrawal naming the file and the hash');
+    // A later sync doesn't bring back the hash you took off.
+    fake.list = [H(3), H(4), H(6), other].sort().join('\n') + '\n';
+    await pg.evaluate(() => syncList({ force: true }));
+    const s3 = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
+    check(!s3.includes(H(3)) && s3.length === 3, `a later sync left off the hash you removed on this device (${s3.length} on the list)`);
+    await pg.evaluate(() => flushLiveDecisions());
+    const day = Object.keys(feedbackFiles).find(f => f.startsWith('feedback/live-'));
+    const doc = day && JSON.parse(Buffer.from(feedbackFiles[day].content, 'base64').toString('utf8'));
+    check(!!doc && doc.decisions.length === 3 && /Browser decisions/.test(feedbackFiles[day].message), `saved to ${day} (${feedbackFiles[day]?.message})`);
+    await ctx.close();
+    // A fresh install (empty list) takes the whole list at the first sync.
+    const ctx2 = await freshContext();
+    const pg2 = await ctx2.newPage();
+    await pg2.route('https://boards.4chan.org/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: page4chan() }));
+    await pg2.route('https://i.4cdn.org/**', r => r.fulfill({ status: 404 }));
+    await pg2.goto('https://boards.4chan.org/pol/thread/1');
+    await pg2.evaluate(GM_SHIM({ settings: { liveMode: 'off', githubRepo: 'FC12322221/4filter', syncList: true } }));
+    await pg2.evaluate(ORT);
+    await pg2.addScriptTag({ content: USERSCRIPT });
+    await pg2.waitForFunction(() => (GM_getValue('listSync', {}).at || 0) > 0, null, { timeout: 30000 });
+    const s4 = await pg2.evaluate(() => GM_getValue('filteredImageHashes', []));
+    check(s4.length === 4, `a fresh install took the whole list (${s4.length} hashes)`);
+    await ctx2.close();
 }
 await context.browser().close();
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');

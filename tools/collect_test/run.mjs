@@ -133,6 +133,32 @@ check(polled === 3, `the established board was polled in all 3 quiet runs (${pol
 const stats = JSON.parse(fs.readFileSync(path.join(DATA, 'state/stats.json'), 'utf8'));
 check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === stats.est.recentNew.length, 'hours between polls are recorded with the new-file counts');
 
+// Run 6: your decisions in the browser count, and the whole list is published as lists/hashes.txt.
+{
+    const H = c => c.repeat(64);
+    fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n`);
+    fs.writeFileSync(path.join(WORK, 'candidates/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', candidates: [
+        { id: '20261224-000000-1', hash: H('a'), md5: ['acc-1=='], board: 'est', unsure: false },
+        { id: '20261224-000000-2', hash: H('b'), md5: ['rej-1=='], board: 'est', unsure: false }] }));
+    fs.writeFileSync(path.join(WORK, 'feedback/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', accepted: ['20261224-000000-1'], rejected: [{ id: '20261224-000000-2', hash: H('b') }] }));
+    fs.writeFileSync(path.join(WORK, 'feedback/live-20261224.json'), JSON.stringify({ live: true, decisions: [
+        { md5: 'man-1==', hash: H('c'), label: 1, kind: 'manual', at: '2026-12-24' },        // hide button: on the list
+        { md5: null, hash: H('2'), label: 0, kind: 'removehash', at: '2026-12-24' },         // a filters.txt hash taken off
+        { md5: 'liv-0==', hash: H('d'), label: 0, kind: 'live', at: '2026-12-24' },          // ✗ on a live call: not listed
+        { md5: 'man-2==', hash: H('e'), label: 1, kind: 'manual', at: '2026-12-24' }] }));
+    fs.writeFileSync(path.join(WORK, 'feedback/live-20261225.json'), JSON.stringify({ live: true, decisions: [
+        { md5: 'man-2==', hash: null, label: null, at: '2026-12-25' },                       // ...then undone (names only the file)
+        { md5: null, hash: H('b'), label: 1, kind: 'manual', at: '2026-12-25' }] }));         // filtered after all, despite the review
+    const out = await run('6');
+    const listFile = path.join(DATA, 'lists/hashes.txt');
+    const got = fs.existsSync(listFile) ? fs.readFileSync(listFile, 'utf8') : null;
+    const want = [H('1'), H('a'), H('b'), H('c')].sort().join('\n') + '\n';
+    check(got === want, `lists/hashes.txt = filters.txt + accepted + browser "filter it", minus "don't" and undone (${got === null ? 'missing' : got.split('\n').filter(Boolean).length + ' hashes'})`);
+    check(/2 filtered in the browser/.test(out) && /\(2 in the browser\)/.test(out), 'the run counts the browser decisions (2 filter it, 2 don\'t)');
+    await run('7');
+    check(fs.readFileSync(listFile, 'utf8') === want, 'a second run writes the same list, byte for byte');
+}
+
 server.close();
 console.log(failures ? `${failures} check(s) failed (logs in ${WORK})` : `all checks passed (logs in ${WORK})`);
 process.exit(failures ? 1 : 0);

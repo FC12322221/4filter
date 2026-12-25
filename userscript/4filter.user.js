@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.3.0
+// @version      2.4.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -54,7 +54,7 @@ if (typeof GM_addValueChangeListener === "function") {
         rebuildHashBinaries();
         recheckPage();
     });
-    for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes", "liveRejected", "sentTo4chanX"]) {
+    for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes", "liveRejected", "sentTo4chanX", "removedHashes"]) {
         GM_addValueChangeListener(key, (k, oldValue, newValue, remote) => {
             if (!remote) return;
             storedSets[k] = new Set(newValue || []);
@@ -82,6 +82,9 @@ const forgetNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyN
 const isUnfiltered = md5 => !!md5 && storedSet("unfilteredMD5s").has(md5);
 // Hashes you added yourself with the hide button: matches against them aren't news, so no pop-up.
 const isManualHash = h => !!h && storedSet("manualHashes").has(h);
+// Hashes taken off your list on this device: the list sync doesn't bring them back.
+const rememberRemovedHashes = hs => { if (hs.length) updateStoredList("removedHashes", l => [...new Set(l.concat(hs))].slice(-50000)); };
+const unRemoveHash = h => { if (h && storedSet("removedHashes").has(h)) updateStoredList("removedHashes", l => l.filter(x => x !== h)); };
 const DEFAULT_SETTINGS = {
     use4chanX: true,
     hideCompletely: true,
@@ -95,7 +98,8 @@ const DEFAULT_SETTINGS = {
     githubRepo: "FC12322221/4filter",
     githubToken: "",
     filterKey: "",
-    liveMode: "off"            // live model: "off", "blur" (blur its calls) or "hide" (hide confident ones, blur the rest)
+    liveMode: "off",           // live model: "off", "blur" (blur its calls) or "hide" (hide confident ones, blur the rest)
+    syncList: true             // add hashes from the repo's list (data branch, lists/hashes.txt) every 6 hours
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS, GM_getValue("settings", {}));
 // Older versions saved the hide button's text as "nukeBtnText" (default ☢️). Keep a custom text,
@@ -309,7 +313,10 @@ function main() {
             GitHub repository: <input type="text" id="fourfilter-github-repo" value="${escapeHtml(settings.githubRepo || "")}" placeholder="owner/repo" /><br />
             Access token: <input type="password" id="fourfilter-github-token" value="" placeholder="${settings.githubToken ? "saved (type to replace)" : "github_pat_…"}" autocomplete="new-password" data-lpignore="true" /> <sup>[5]</sup><br />
             Passphrase: <input type="password" id="fourfilter-filter-key" value="" placeholder="${settings.filterKey ? "saved (type to replace)" : "4filter passphrase"}" autocomplete="new-password" data-lpignore="true" /> <sup>[6]</sup><br />
-            <button type="button" id="fourfilter-open-review">Review new filters</button><br /><br />
+            <button type="button" id="fourfilter-open-review">Review new filters</button><br />
+            <input type="checkbox" id="fourfilter-checkbox-sync" ${settings.syncList ? "checked" : ""}><label for="fourfilter-checkbox-sync">Add new hashes from the repository's list every 6 hours <sup>[8]</sup></label>
+            <button type="button" id="fourfilter-sync-now">Sync now</button><br />
+            <span id="fourfilter-sync-status">${escapeHtml(listSyncText())}</span> <button type="button" id="fourfilter-sync-take-left" style="display:none"></button><br /><br />
             <b>Live model</b> <sup>[7]</sup>:
             <select id="fourfilter-live-mode">
                 <option value="off" ${settings.liveMode === "off" ? "selected" : ""}>Off</option>
@@ -328,6 +335,7 @@ function main() {
                 <div class="fourfilter-footnote"><sup>[4]</sup> Out of 256 bits. Default 15, the same distance the collector uses.</div>
                 <div class="fourfilter-footnote"><sup>[5]</sup> Fine-grained token limited to the 4filter repository, with Contents: Read and write. Stored only in your userscript manager.</div>
                 <div class="fourfilter-footnote"><sup>[6]</sup> Decrypts the image previews stored in the 4filter repository. Enter it once; it's stored only in your userscript manager.</div>
+                <div class="fourfilter-footnote"><sup>[8]</sup> The repository's list is everything accepted in reviews plus what you filtered or took off in any browser (with a token, those decisions are saved there). New entries are added to yours; hashes you took off on this device stay off.</div>
                 <div class="fourfilter-footnote"><sup>[7]</sup> Judges images that aren't on your list with the collector's image model, in your browser: no image leaves it. The first time, it downloads about 60 MB (the image model and its runtime) and keeps them. ✓ / ✗ next to its calls are saved to the repository (as embeddings, no images) and train it.</div>
             </small>
             <div id="fourfilter-save-button-wrapper">
@@ -358,6 +366,8 @@ function main() {
             updateStoredList("alreadyNotifiedMD5s", () => []);
             alert("Already-notified MD5 list cleared.");
         });
+        document.querySelector("#fourfilter-sync-now")?.addEventListener("click", () => syncList({ force: true }));
+        document.querySelector("#fourfilter-sync-take-left")?.addEventListener("click", () => syncList({ force: true, takeLeftOff: true }));
         document.querySelector("#fourfilter-clear-unfiltered")?.addEventListener("click", function() {
             updateStoredList("unfilteredMD5s", () => []);
             alert("Un-filtered images forgotten: they can be hidden by hash again.");
@@ -375,6 +385,7 @@ function main() {
             settings.showNewFilterPopup = document.querySelector("#fourfilter-checkbox-show-popup")?.checked ?? settings.showNewFilterPopup;
             settings.matchMirrored = document.querySelector("#fourfilter-checkbox-mirrored")?.checked ?? settings.matchMirrored;
             settings.liveMode = document.querySelector("#fourfilter-live-mode")?.value || settings.liveMode;
+            settings.syncList = document.querySelector("#fourfilter-checkbox-sync")?.checked ?? settings.syncList;
             settings.githubRepo = (document.querySelector("#fourfilter-github-repo")?.value || "").trim();
             // The token and passphrase fields start empty (the saved values are never written into
             // the page, where the browser's password manager and the site's own scripts could see
@@ -401,6 +412,10 @@ function main() {
                 const seenNow = new Set(next);
                 for (const h of added) if (!seenNow.has(h)) { next.push(h); seenNow.add(h); }
                 GM_setValue("filteredImageHashes", next);
+                rememberRemovedHashes([...removed]);
+                added.forEach(unRemoveHash);
+                removed.forEach(h => recordDecision({ hash: h, label: 0, kind: "removehash" }));
+                added.forEach(h => recordDecision({ hash: h, label: 1, kind: "manual" }));
                 log(`Settings: list edited (${added.length} added, ${removed.size} removed)`);
             }
             location.reload();
@@ -443,6 +458,7 @@ function main() {
             document.querySelector("#fourfilter-settings-btn")?.insertAdjacentElement("afterend", hiddenCount);
         }
         buildReviewUI();
+        if (settings.syncList) setTimeout(() => syncList(), 5000); // after the page's own work
         if (settings.liveMode !== "off") {
             // 4chan X (and 4chan's own image hover) show the full image on mouse-over: not for blurred ones.
             window.addEventListener("mouseover", e => { if (e.target?.classList?.contains("fourfilter-live-blurred")) e.stopPropagation(); }, true);
@@ -704,7 +720,10 @@ function unfilterByIndex(idx, removeHash = false) {
         filteredImageHashes = readStoredList().filter(h => h !== item.matchedStoredHash);
         GM_setValue("filteredImageHashes", filteredImageHashes);
         rebuildHashBinaries();
+        rememberRemovedHashes([item.matchedStoredHash]);
+        recordDecision({ hash: item.matchedStoredHash, label: 0, kind: "removehash" });
     }
+    recordDecision({ md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"), label: 0, kind: "unfilter" });
     if (item.post) showPost(item.post, true);
 
     // Other stored hashes may still be close enough to match this image, which used to hide it again
@@ -774,7 +793,8 @@ function hideButtonDoubleClick(post) {
     const md5hash = md5Of(img), key = imageKey(img);
 
     const done = hidePost(aHash, post, true);
-    const liveKeyRecorded = liveRecordDecision(img, 1);
+    const liveKeyRecorded = liveRecordDecision(img, 1, "manual");
+    unRemoveHash(aHash);
     liveUnblur(post);
     const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false, liveKey: liveKeyRecorded };
 
@@ -938,7 +958,7 @@ function undoHide(n) {
     if (n.md5Notified) forgetNotified(n.notifiedKey || n.md5);
     if (n.unfilterCleared) updateStoredList("unfilteredMD5s", l => l.includes(n.unfilterCleared) ? l : l.concat(n.unfilterCleared).slice(-5000));
     if (n.manualHashAdded) updateStoredList("manualHashes", l => l.filter(h => h !== n.hash));
-    if (n.liveKey) liveRetract(n.liveKey);
+    if (n.liveKey) liveRetract(n.liveKey, n.md5, n.hash);
     showPost(n.post, n.pressedHide);
 }
 
@@ -1425,6 +1445,7 @@ function liveVerdict(img, post, label) {
     if (label === 1) {
         // Same as the hide button: the image's hash goes on your list, so copies of it are hidden too.
         const done = hidePost(hash, post, true);
+        unRemoveHash(hash);
         const manualHashAdded = !!hash && !isManualHash(hash);
         if (manualHashAdded) updateStoredList("manualHashes", l => l.concat(hash).slice(-20000));
         showUndoToast("Image filtered.", () => {
@@ -1437,7 +1458,7 @@ function liveVerdict(img, post, label) {
         showPost(post, true);
         showUndoToast("Shown; the model will learn it was wrong.", () => {
             if (key) updateStoredList("liveRejected", l => l.filter(k => k !== key));
-            if (recorded) liveRetract(recorded);
+            if (recorded) liveRetract(recorded, md5, hash);
             if (wasHidden) hidePost(hash, post, false);
             else if (wasBlurred) liveBlur(img, post, LIVE.scores.get(key) ?? 0);
         });
@@ -1445,10 +1466,10 @@ function liveVerdict(img, post, label) {
 }
 // Undo of a ✓/✗ (or of the hide button): withdraw the training example. A withdrawal (label null) is
 // saved even when the decision itself hadn't been saved yet, since another tab may be saving it right now.
-function liveRetract(key) {
+function liveRetract(key, md5 = null, hash = null) {
     if (!key) return;
-    const [md5, hash] = HASH_RE.test(key) ? [null, key] : [key, null]; // liveKey: the MD5 (base64), else the hash
-    const d = { md5, hash, label: null, at: liveDay() };
+    if (!md5 && !hash) [md5, hash] = HASH_RE.test(key) ? [null, key] : [key, null]; // liveKey: the MD5 (base64), else the hash
+    const d = { md5, hash: hash && HASH_RE.test(hash) ? hash.toLowerCase() : null, label: null, at: liveDay() };
     updateStoredList("liveDecisions", l => l.filter(x => liveKey(x.md5, x.hash) !== key).concat(d).slice(-5000));
     clearTimeout(liveFlushTimer);
     liveFlushTimer = setTimeout(flushLiveDecisions, 20000);
@@ -1488,19 +1509,25 @@ function quantizeVector(v) {
 }
 
 // Decisions wait in userscript storage until saved to feedback/live-<UTC day>.json on GitHub.
-function liveRecordDecision(img, label) {
-    const md5 = md5Of(img), hash = img.getAttribute("data-fourfilter-ahash");
-    const key = liveKey(md5, hash), v = LIVE.vectors.get(key);
-    if (!key || !v || !LIVE.model) return null; // not judged on this page: no embedding at hand (the hash still counts)
-    const decision = {
-        md5, hash, label, p: Math.round(1000 * (LIVE.scores.get(key) ?? 0)) / 1000,
-        model: LIVE.model.encoder.name, classifier: LIVE.model.version, emb: quantizeVector(v), at: liveDay()
-    };
+// Your decisions in the browser, saved to the repo (feedback/live-<day>.json) with the next save: the
+// collector then counts them (a hash you filtered is on the list and its copies aren't sent for review; one
+// you un-filtered or took off isn't), the model trains on those that have an embedding, and your other
+// browsers pick the list up. kind: "live" (✓/✗ on the live model's calls), "manual" (the hide button),
+// "unfilter" (shown again from the corner panel), "removehash" (a stored hash taken off the list).
+function recordDecision({ md5 = null, hash = null, label, kind }) {
+    hash = typeof hash === "string" && HASH_RE.test(hash) ? hash.toLowerCase() : null;
+    const key = liveKey(md5, hash);
+    if (!key) return null;
+    const decision = { md5, hash, label, kind, at: liveDay() };
+    const v = LIVE.vectors.get(key);
+    if (v && LIVE.model) Object.assign(decision, { p: Math.round(1000 * (LIVE.scores.get(key) ?? 0)) / 1000,
+        model: LIVE.model.encoder.name, classifier: LIVE.model.version, emb: quantizeVector(v) });
     updateStoredList("liveDecisions", l => l.filter(d => liveKey(d.md5, d.hash) !== key).concat(decision).slice(-5000));
     clearTimeout(liveFlushTimer);
     liveFlushTimer = setTimeout(flushLiveDecisions, 20000);
     return key;
 }
+const liveRecordDecision = (img, label, kind = "live") => recordDecision({ md5: md5Of(img), hash: img.getAttribute("data-fourfilter-ahash"), label, kind });
 
 let liveFlushTimer = null, liveFlushing = false;
 async function flushLiveDecisions() {
@@ -1522,7 +1549,7 @@ async function flushLiveDecisions() {
                     const keys = new Set(list.map(d => liveKey(d.md5, d.hash)));
                     doc.decisions = doc.decisions.filter(d => !keys.has(liveKey(d.md5, d.hash))).concat(list);
                     await ghRequest("PUT", path, { body: {
-                        message: `Live model feedback ${day}: ${list.filter(d => d.label === 1).length} right, ${list.filter(d => d.label === 0).length} wrong` +
+                        message: `Browser decisions ${day}: ${list.filter(d => d.label === 1).length} filter, ${list.filter(d => d.label === 0).length} don't` +
                             (list.some(d => d.label == null) ? `, ${list.filter(d => d.label == null).length} withdrawn` : ""),
                         content: btoa(unescape(encodeURIComponent(JSON.stringify(doc)))), branch: "main",
                         ...(existing && existing.sha ? { sha: existing.sha } : {})
@@ -1648,6 +1675,76 @@ function preprocessLikeServer(rgba, w, h, size, mean, std) {
         }
     }
     return out;
+}
+
+// ------------------------------------------------------------------ list sync
+// The collector publishes the whole list as decided so far (lists/hashes.txt on the data branch: accepted
+// reviews, data/filters.txt, and the decisions every browser saved). New entries are added to this
+// device's list, so a hash accepted or filtered elsewhere is hidden here too, and a fresh install gets the
+// whole list. Nothing is removed from yours by the sync, and hashes you took off here stay off.
+// The first sync on a list that isn't empty adds nothing: it can't tell hashes you removed before this
+// version from ones you never had, so it sets them aside and offers to add them ("Add the N left off").
+const LIST_SYNC_MS = 6 * 3600e3;
+let listSyncRunning = false;
+function listSyncText() {
+    const st = GM_getValue("listSync", {});
+    if (!settings.syncList && !st.at) return "List sync: off";
+    if (st.error) return `List sync: couldn't check (${st.error})`;
+    if (!st.at) return "List sync: not run yet";
+    return `List sync: checked ${new Date(st.checkedAt || st.at).toLocaleString()}; the repository's list has ${st.size} hashes; ` +
+        `${st.added || 0} added to yours since ${new Date(st.since || st.at).toLocaleDateString()}` + (st.leftOff ? `; ${st.leftOff} left off at the first sync` : "");
+}
+async function syncList({ force = false, takeLeftOff = false } = {}) {
+    if (listSyncRunning) return;
+    const st = GM_getValue("listSync", {});
+    if (!force && Date.now() - (st.checkedAt || 0) < LIST_SYNC_MS) return;
+    listSyncRunning = true;
+    const status = () => {
+        const el = document.querySelector("#fourfilter-sync-status");
+        if (el) el.textContent = listSyncText();
+        const b = document.querySelector("#fourfilter-sync-take-left"), s2 = GM_getValue("listSync", {});
+        if (b) { b.style.display = s2.leftOff ? "" : "none"; b.textContent = `Add the ${s2.leftOff} left off`; }
+    };
+    try {
+        const url = `https://raw.githubusercontent.com/${settings.githubRepo || "FC12322221/4filter"}/data/lists/hashes.txt`;
+        const r = await gmGet(url, { type: "text", headers: !takeLeftOff && st.etag ? { "If-None-Match": st.etag } : {}, timeout: 60000 });
+        if (r.status === 304) { GM_setValue("listSync", { ...st, checkedAt: Date.now(), error: null }); return; }
+        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        const server = validHashes((r.text || "").split(/\s+/));
+        if (!server.length) throw new Error("the repository's list is empty");
+        const local = new Set(readStoredList());
+        if (takeLeftOff) {
+            const left = new Set(st.leftOffList || []);
+            updateStoredList("removedHashes", l => l.filter(h => !left.has(h)));
+        }
+        const removed = storedSet("removedHashes");
+        let add = server.filter(h => !local.has(h) && !removed.has(h)), leftOff = st.leftOff || 0, leftOffList = st.leftOffList || [];
+        if (!st.at && local.size) {
+            // First sync on an existing list: set the differences aside instead of adding them.
+            rememberRemovedHashes(add);
+            leftOff = add.length; leftOffList = add; add = [];
+            log(`List sync: first sync; ${leftOff} hashes on the repository's list aren't on yours and were left off (you may have removed them)`);
+        }
+        if (takeLeftOff) { leftOff = 0; leftOffList = []; }
+        const etag = ((r.headers || "").match(/^etag:\s*(.*)$/im) || [])[1];
+        if (add.length) {
+            filteredImageHashes = readStoredList();
+            const have = new Set(filteredImageHashes);
+            for (const h of add) if (!have.has(h)) { filteredImageHashes.push(h); have.add(h); }
+            GM_setValue("filteredImageHashes", filteredImageHashes);
+            rebuildHashBinaries();
+            recheckPage();
+            log(`List sync: added ${add.length} hashes from the repository's list (yours now ${filteredImageHashes.length})`);
+        }
+        GM_setValue("listSync", { etag: etag && etag.trim(), at: Date.now(), checkedAt: Date.now(), since: st.since || Date.now(), size: server.length,
+            added: (st.added || 0) + add.length, lastAdded: add.length, leftOff, leftOffList, error: null });
+    } catch (e) {
+        warn("List sync failed:", e.message);
+        GM_setValue("listSync", { ...st, checkedAt: Date.now(), error: e.message });
+    } finally {
+        listSyncRunning = false;
+        status();
+    }
 }
 
 // ------------------------------------------------------------------ 4filter review screen
@@ -2273,6 +2370,8 @@ function buildReviewUI() {
     });
     updateReviewBadge();
 
+    // Browser decisions not saved yet (the page was left or reloaded first): save them now.
+    if (GM_getValue("liveDecisions", []).length && settings.githubRepo && settings.githubToken) setTimeout(flushLiveDecisions, 4000);
     // Decisions left over from an earlier failed or interrupted save: try them again quietly.
     const leftover = loadPendingFeedback().length;
     if (leftover && settings.githubRepo && settings.githubToken) {

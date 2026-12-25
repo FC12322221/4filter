@@ -1,0 +1,37 @@
+name: prune-previews
+
+# Weekly: drop the stored previews from batches decided more than 30 days ago (tools/prune_previews.mjs),
+# so the checkout every hourly run makes stays small. Only removes "preview" fields from candidates/.
+on:
+  schedule:
+    - cron: '41 9 * * 1'     # Mondays 09:41 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/prune_previews.mjs
+      - run: node check_no_images.mjs .
+      - name: Commit and push (retried if main moved meanwhile)
+        run: |
+          git diff --quiet -- candidates && { echo "nothing to prune"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Drop stored previews from batches decided over 30 days ago" -- candidates
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && exit 0
+            git fetch -q --depth=20 origin main && git rebase -q origin/main
+          done
+          exit 1
