@@ -33,9 +33,11 @@
   46,
   47,
   49,
+  50,
   51,
   52,
   53,
+  55,
   56,
   63,
   65,
@@ -44,7 +46,7 @@
  "unsure": [
   71
  ],
- "reviewedAt": "2026-12-24T11:41:50.089Z",
+ "reviewedAt": "2026-12-25T01:38:11.957Z",
  "audits": 9,
  "auditFlagged": 0,
  "flaggedNearKnown": 4,
@@ -89,5 +91,25 @@
    "ofLayout": "normal",
    "ofAnswer": "none"
   }
- ]
+ ],
+ "secondLook": {
+  "listed": [
+   50,
+   55,
+   54,
+   11
+  ],
+  "changed": [
+   {
+    "n": 50,
+    "from": "none",
+    "to": "flagged"
+   },
+   {
+    "n": 55,
+    "from": "none",
+    "to": "flagged"
+   }
+  ]
+ }
 }

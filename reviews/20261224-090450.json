@@ -41,10 +41,11 @@
   67
  ],
  "unsure": [
+  10,
   14,
   59
  ],
- "reviewedAt": "2026-12-24T12:01:28.389Z",
+ "reviewedAt": "2026-12-25T01:38:12.292Z",
  "audits": 9,
  "auditFlagged": 0,
  "flaggedNearKnown": 7,
@@ -81,5 +82,18 @@
    "ofLayout": "normal",
    "ofAnswer": "none"
   }
- ]
+ ],
+ "secondLook": {
+  "listed": [
+   10,
+   13
+  ],
+  "changed": [
+   {
+    "n": 10,
+    "from": "none",
+    "to": "unsure"
+   }
+  ]
+ }
 }
