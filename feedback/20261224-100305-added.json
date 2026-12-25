@@ -1,0 +1,12 @@
+{
+ "batch": "20261224-100305-added",
+ "decidedAt": "2026-12-25T15:54:29.317Z",
+ "accepted": [],
+ "rejected": [
+  {
+   "id": "20261224-100305-29",
+   "hash": "ffffff8fff9fff2bffa3c53b7d217def7df27dfeedfeedff6e7f2dcff3dcee37",
+   "unsure": true
+  }
+ ]
+}
