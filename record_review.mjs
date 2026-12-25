@@ -9,6 +9,7 @@
 // "passed over" hash. If the owner has already decided this batch (feedback/<batch>.json exists), new
 // picks go to candidates/<batch>-added.json, which his review screen shows as a batch of its own.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,6 +69,13 @@ const routeAt = CONFIG.routeToOwnerScore ?? 0.8;
 const routed = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && (it.score ?? 0) >= routeAt).map(it => it.n);
 unsure.push(...routed);
 
+// ---- spot checks: a random sample of the tiles the reviewer passed over goes to the owner, marked as
+// such and rejected unless he clicks it, so his answers measure (and correct) the reviewer's misses.
+// The sample depends only on the batch and tile number, so recording a batch again picks the same.
+const spotRate = CONFIG.spotCheckRate ?? 0.01;
+const unit = s => crypto.createHash('sha256').update(s).digest().readUInt32BE(0) / 2 ** 32;
+const spotChecks = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && unit(`${batch}-${it.n}`) < spotRate).map(it => it.n);
+
 // Second look (model/second_look.py): which of the tiles it listed got a different answer from the
 // first pass, so the owner can see whether that step is catching anything.
 const slPath = path.join('/tmp/4filter-view', batch, 'second-look.json');
@@ -97,7 +105,7 @@ const trend = {
 };
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
     batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
-    ...(routed.length ? { routedToOwner: routed } : {}),
+    ...(routed.length ? { routedToOwner: routed } : {}), ...(spotChecks.length ? { spotChecks } : {}),
     ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));
 const candidate = n => {
@@ -105,12 +113,12 @@ const candidate = n => {
     return {
         id: `${batch}-${n}`, hash: it.hash, md5: [it.md5, ...(it.alsoMd5 || [])],
         board: it.board, thread: it.thread, post: it.post, tim: it.tim, ext: it.ext,
-        unsure: unsure.includes(n), ...(routed.includes(n) ? { model: true } : {}),
+        unsure: unsure.includes(n), ...(routed.includes(n) ? { model: true } : {}), ...(spotChecks.includes(n) ? { check: true } : {}),
         ...(it.score != null ? { score: it.score } : {}),
         preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
     };
 };
-const picks = [...flagged, ...unsure];
+const picks = [...flagged, ...unsure, ...spotChecks];
 const candPath = path.join(ROOT, 'candidates', batch + '.json');
 const decided = fs.existsSync(path.join(ROOT, 'feedback', batch + '.json'));
 let note = '';
@@ -132,4 +140,5 @@ if (decided && fs.existsSync(candPath)) {
 }
 console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure` +
     (routed.length ? ` (${routed.length} of them passed over but scored >= ${routeAt} by the model: sent to the owner)` : '') +
+    (spotChecks.length ? `; ${spotChecks.length} passed-over tile(s) sent to the owner as spot checks` : '') +
     (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : '') + note);

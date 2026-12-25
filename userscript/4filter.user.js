@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.5.1
+// @version      2.6.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -236,6 +236,9 @@ function main() {
             background: #111; border: 2px solid #4a4; border-radius: 4px; cursor: pointer; }
         .fourfilter-tile img { width: 146px; height: 146px; object-fit: contain; }
         .fourfilter-tile.unsure { border-color: #da3; }
+        .fourfilter-tile.check { border: 2px dashed #39f; }
+        .fourfilter-tile.check:not(.rejected) { border-style: solid; border-color: #4a4; }
+        .fourfilter-c { position: absolute; top: 1px; left: 3px; color: #6bf; font-size: 11px; font-weight: bold; text-shadow: 0 0 2px #000; }
         .fourfilter-tile.rejected { border-color: #d33; }
         .fourfilter-tile.rejected img { opacity: 0.25; }
         .fourfilter-tile.rejected::after { content: "✕"; position: absolute; color: #f44; font-size: 72px; font-weight: bold; pointer-events: none; }
@@ -1120,7 +1123,10 @@ async function syncList({ force = false, takeLeftOff = false } = {}) {
 // time. A batch leaves the queue only once GitHub has confirmed it, so a failed or interrupted
 // save loses nothing: it is retried from the review screen ("Retry saving") and on the next page load.
 
-let reviewState = { files: [], items: [], previewNote: "", rejected: new Set(GM_getValue("reviewRejected", [])) };
+// rejected: tiles you rejected. Spot checks (tiles the reviewer passed over, sent to you to measure its
+// misses) are the other way round: rejected unless you click them, kept in checkYes.
+let reviewState = { files: [], items: [], previewNote: "", rejected: new Set(GM_getValue("reviewRejected", [])), checkYes: new Set(GM_getValue("reviewCheckYes", [])) };
+const isRejected = c => c.check ? !reviewState.checkYes.has(c.id) : reviewState.rejected.has(c.id);
 
 // ---- encrypted previews
 // The repository is public, so the stored previews are encrypted: "enc1:"/"enc2:" + base64 of
@@ -1492,7 +1498,7 @@ async function openReview() {
         // 1 in 40 of the others. Within each group, lowest model score first (batches since 2026-12-25
         // carry the score), else the batch's own order.
         reviewState.items = reviewState.items.map((c, i) => [c, i])
-            .sort(([a, i], [b, j]) => (b.unsure ? 1 : 0) - (a.unsure ? 1 : 0) || (a.score ?? 2) - (b.score ?? 2) || i - j)
+            .sort(([a, i], [b, j]) => reviewRank(a) - reviewRank(b) || (a.score ?? 2) - (b.score ?? 2) || i - j)
             .map(([c]) => c);
         log(`Review: ${reviewState.items.length} candidates loaded, ${reviewState.rejected.size} rejections remembered from earlier`);
         renderReview();
@@ -1527,9 +1533,11 @@ function hideReviewHover() {
 }
 
 let reviewHoverTimer = null;
+const reviewRank = c => c.unsure ? 0 : c.check ? 2 : 1; // not sure, picked, spot checks
 function reviewTileTitle(c) {
     const why = c.model ? `The reviewer passed over this one, but the model is fairly sure (score ${Number(c.score).toFixed(2)}). `
         : c.unsure ? "Not sure. " : "";
+    if (c.check) return `Spot check: the reviewer passed over this one. ${isRejected(c) ? "Left off your list; click if it IS pepe/wojak" : "You said it IS pepe/wojak; click to undo"}. /${c.board}/ thread ${c.thread}`;
     return why + "Click to " + (reviewState.rejected.has(c.id) ? "un-reject" : "reject") + `. /${c.board}/ thread ${c.thread}` +
         (c.score != null ? ` · model score ${Number(c.score).toFixed(3)}` : "");
 }
@@ -1540,7 +1548,8 @@ function renderReview() {
     hideReviewHover();
     const groups = [
         ["Not sure: look at these closely", c => c.unsure],
-        ["Picked", c => !c.unsure]
+        ["Picked", c => !c.unsure && !c.check],
+        ["Spot checks: the reviewer passed over these. They're left off your list unless you click one that IS pepe/wojak", c => c.check]
     ].map(([label, test]) => [label, reviewState.items.filter(test)]).filter(([, items]) => items.length);
     for (const [label, items] of groups) {
         if (groups.length > 1) {
@@ -1555,7 +1564,7 @@ function renderReview() {
 }
 function reviewTile(c) {
         const tile = document.createElement("div");
-        tile.className = "fourfilter-tile" + (reviewState.rejected.has(c.id) ? " rejected" : "") + (c.unsure ? " unsure" : "");
+        tile.className = "fourfilter-tile" + (isRejected(c) ? " rejected" : "") + (c.unsure ? " unsure" : "") + (c.check ? " check" : "");
         tile.title = reviewTileTitle(c);
         const img = document.createElement("img");
         // Real 4chan thumbnail while it still exists; the stored preview otherwise.
@@ -1571,6 +1580,12 @@ function reviewTile(c) {
             q.className = "fourfilter-q";
             q.textContent = "?";
             tile.appendChild(q);
+        }
+        if (c.check) {
+            const k = document.createElement("span");
+            k.className = "fourfilter-c";
+            k.textContent = "check";
+            tile.appendChild(k);
         }
         if (c.model) {
             const m = document.createElement("span");
@@ -1588,9 +1603,10 @@ function reviewTile(c) {
         link.addEventListener("click", e => e.stopPropagation());
         tile.appendChild(link);
         tile.addEventListener("click", () => {
-            if (reviewState.rejected.has(c.id)) reviewState.rejected.delete(c.id); else reviewState.rejected.add(c.id);
-            GM_setValue("reviewRejected", [...reviewState.rejected]);
-            tile.classList.toggle("rejected", reviewState.rejected.has(c.id));
+            const set = c.check ? reviewState.checkYes : reviewState.rejected;
+            if (set.has(c.id)) set.delete(c.id); else set.add(c.id);
+            GM_setValue(c.check ? "reviewCheckYes" : "reviewRejected", [...set]);
+            tile.classList.toggle("rejected", isRejected(c));
             tile.title = reviewTileTitle(c);
             updateReviewCounts();
         });
@@ -1599,11 +1615,11 @@ function reviewTile(c) {
 function updateReviewCounts() {
     const dlg = document.querySelector("#fourfilter-review-dialog");
     const total = reviewState.items.length;
-    const rej = reviewState.items.filter(c => reviewState.rejected.has(c.id)).length;
-    const unsure = reviewState.items.filter(c => c.unsure).length;
+    const rej = reviewState.items.filter(isRejected).length;
+    const unsure = reviewState.items.filter(c => c.unsure).length, checks = reviewState.items.filter(c => c.check).length;
     const unsaved = loadPendingFeedback().length;
     setReviewStatus((total
-        ? `${total} candidates (${unsure} marked "?" = not sure). Click images to reject them; ${rej} rejected.`
+        ? `${total} candidates (${unsure} marked "?" = not sure` + (checks ? `, ${checks} spot checks, left off unless you click them` : "") + `). Click images to reject them; ${rej} rejected.`
         : "Nothing to review." + (unsaved ? ` ${unsaved} batch(es) of earlier decisions haven't reached GitHub yet.` : ""))
         + (total ? reviewState.previewNote : ""));
     const acceptBtn = dlg.querySelector("#fourfilter-review-accept");
@@ -1622,8 +1638,8 @@ async function acceptAllRemaining() {
 
     let summary;
     try {
-        const accepted = reviewState.items.filter(c => !reviewState.rejected.has(c.id));
-        const rejected = reviewState.items.filter(c => reviewState.rejected.has(c.id));
+        const accepted = reviewState.items.filter(c => !isRejected(c));
+        const rejected = reviewState.items.filter(isRejected);
         log(`Accept clicked: ${accepted.length} accepted, ${rejected.length} rejected, across ${reviewState.files.length} batch(es)`);
         setReviewStatus("Adding hashes to your filter list…");
 
@@ -1665,7 +1681,7 @@ async function acceptAllRemaining() {
                     batch: f.batch,
                     decidedAt,
                     accepted: accepted.filter(c => c.batch === f.batch).map(c => c.id),
-                    rejected: rejected.filter(c => c.batch === f.batch).map(c => ({ id: c.id, hash: c.hash, unsure: !!c.unsure }))
+                    rejected: rejected.filter(c => c.batch === f.batch).map(c => ({ id: c.id, hash: c.hash, unsure: !!c.unsure, ...(c.check ? { check: true } : {}) }))
                 }
             });
         }
@@ -1675,6 +1691,8 @@ async function acceptAllRemaining() {
         // The decisions are safe in the queue now, so the review screen can be cleared.
         reviewState.rejected = new Set();
         GM_setValue("reviewRejected", []);
+        reviewState.checkYes = new Set();
+        GM_setValue("reviewCheckYes", []);
         reviewState.items = [];
         reviewState.files = [];
         renderReview();

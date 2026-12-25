@@ -166,7 +166,8 @@ let pageHashes;
         cand('20261225-000001', 1, { score: 0.999 }), cand('20261225-000001', 2, { score: 0.91 }), cand('20261225-000001', 3, { score: 0.62, unsure: true }),
         cand('20261225-000001', 4, { score: 0.85, unsure: true, model: true })] });
     repoFiles['candidates/20261225-000002.json'] = JSON.stringify({ batch: '20261225-000002', candidates: [
-        cand('20261225-000002', 1, { score: 0.995, preview: encryptPreview(fixtureDataUrl) }), cand('20261225-000002', 2, { score: 0.7, preview: encryptStr(fixtureDataUrl) })] });
+        cand('20261225-000002', 1, { score: 0.995, preview: encryptPreview(fixtureDataUrl) }), cand('20261225-000002', 2, { score: 0.7, preview: encryptStr(fixtureDataUrl) }),
+        cand('20261225-000002', 3, { score: 0.3, check: true }), cand('20261225-000002', 4, { score: 0.2, check: true })] });
     repoFiles['candidates/20261224-000009.json'] = JSON.stringify({ batch: '20261224-000009', candidates: [cand('20261224-000009', 1, {})] });
     repoFiles['feedback/20261224-000009.json'] = JSON.stringify({ batch: '20261224-000009', accepted: ['20261224-000009-1'], rejected: [] }); // decided already
     const ctx = await freshContext();
@@ -180,10 +181,13 @@ let pageHashes;
     await pg.waitForFunction(() => /2 batches to review/.test(document.querySelector('#fourfilter-review-btn')?.textContent || ''), null, { timeout: 30000 });
     check(true, 'badge counts the 2 undecided batches (listed through the git trees API)');
     await pg.evaluate(() => openReview());
-    await pg.waitForFunction(() => document.querySelectorAll('.fourfilter-tile').length === 6, null, { timeout: 30000 });
+    await pg.waitForFunction(() => document.querySelectorAll('.fourfilter-tile').length === 8, null, { timeout: 30000 });
     const order = await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile')].map(t => ({ title: t.title, sure: t.classList.contains('sure'), model: !!t.querySelector('.fourfilter-m') })));
     const ids = await pg.evaluate(() => reviewState.items.map(c => c.id.slice(-4)));
-    check(ids.join() === '01-3,01-4,02-2,01-2,02-1,01-1', `doubtful first, then lowest score first (${ids.join(' ')})`);
+    check(ids.join() === '01-3,01-4,02-2,01-2,02-1,01-1,02-4,02-3', `doubtful first, then lowest score first, spot checks last (${ids.join(' ')})`);
+    const checks = await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile.check')].map(t => ({ rejected: t.classList.contains('rejected'), label: t.querySelector('.fourfilter-c')?.textContent })));
+    check(checks.length === 2 && checks.every(c => c.rejected && c.label === 'check'), 'spot checks are marked "check" and start left off the list');
+    await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile.check')][1].click());
     check(order[1].model && order.filter(o => o.model).length === 1, 'the model\'s own pick is labelled');
     const same = await pg.evaluate(() => { const t = document.querySelectorAll('.fourfilter-tile')[2]; t.click(); return t === document.querySelectorAll('.fourfilter-tile')[2] && t.classList.contains('rejected'); });
     check(same, 'a click marks that tile rejected without rebuilding the grid');
@@ -193,10 +197,11 @@ let pageHashes;
     await pg.evaluate(() => acceptAllRemaining());
     await pg.waitForFunction(() => !feedbackFlush && loadPendingFeedback().length === 0, null, { timeout: 30000 });
     const fb1 = JSON.parse(repoFiles['feedback/20261225-000001.json'] || 'null'), fb2 = JSON.parse(repoFiles['feedback/20261225-000002.json'] || 'null');
-    check(git.commits.length === 1 && git.puts.length === 0 && fb1 && fb2 && fb1.accepted.length === 4 && fb2.accepted.length === 1 && fb2.rejected.map(r => r.id).join() === '20261225-000002-2',
+    check(git.commits.length === 1 && git.puts.length === 0 && fb1 && fb2 && fb1.accepted.length === 4 && fb2.accepted.sort().join() === '20261225-000002-1,20261225-000002-3' &&
+        fb2.rejected.map(r => r.id + (r.check ? ':check' : '')).sort().join() === '20261225-000002-2,20261225-000002-4:check',
         `both batches saved in one commit (${git.commits.map(c => c.message).join('; ')})`);
     const list = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
-    check(list.length === 5, `the 5 accepted hashes went on the list (${list.length})`);
+    check(list.length === 6, `the 6 accepted hashes went on the list, the spot check you clicked included (${list.length})`);
     await ctx.close();
 }
 

@@ -36,4 +36,17 @@ for (const f of files('reviews')) {
 }
 const rate = p => p.decided ? (100 * p.rejected / p.decided).toFixed(1) + '%' : 'n/a';
 console.log(`Owner rejections: normal ${picks.normal.rejected}/${picks.normal.decided} (${rate(picks.normal)}), dense ${picks.dense.rejected}/${picks.dense.decided} (${rate(picks.dense)}); undecided picks: ${picks.normal.picks - picks.normal.decided + picks.dense.picks - picks.dense.decided}`);
+// 3. Spot checks: passed-over tiles sent to the owner (candidates with check: true). Those he accepted
+//    are pepes/wojaks the reviewer missed.
+const spot = { decided: 0, missed: 0, waiting: 0 };
+for (const f of files('candidates')) {
+    const decision = fb.get(f), accepted = new Set(decision?.accepted || []);
+    for (const k of read('candidates', f).candidates) {
+        if (!k.check) continue;
+        if (!decision) { spot.waiting++; continue; }
+        spot.decided++;
+        if (accepted.has(k.id)) spot.missed++;
+    }
+}
 console.log(`Same image on both: ${pairs.total} pairs, ${pairs.agree} agree; flagged only on normal ${pairs.onlyNormalFlagged}, only on dense ${pairs.onlyDenseFlagged}, flagged vs unsure ${pairs.unsureInvolved}`);
+console.log(`Spot checks of tiles the reviewer passed over: ${spot.decided} decided, ${spot.missed} of them pepe/wojak (the reviewer's miss rate: ${spot.decided ? (100 * spot.missed / spot.decided).toFixed(1) + '%' : 'n/a'}); ${spot.waiting} waiting for you`);
