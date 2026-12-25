@@ -9,7 +9,7 @@ Listed:
 - tiles not flagged (or marked unsure) that are near-identical to an image the owner approved, and
   tiles flagged or marked unsure that are near-identical to one he rejected (similarity >= 0.95);
 - tiles passed over (neither flagged nor unsure) that resemble an image the owner approved
-  (similarity >= 0.85) or that the model scored >= 0.8. On the 10 batches of 2026-12-24 this listed
+  (similarity >= 0.85, and closer to it than to anything he rejected) or that the model scored >= 0.8. On the 10 batches of 2026-12-24 this listed
   17 of 568 tiles, and about 8 of them turned out to be pepes/wojaks the first pass had missed.
 Flagged tiles that merely resemble a rejection are not listed: tested on the owner's decisions from
 12-21 to 12-23, that rule caught none of his later rejections (they are one-offs; his approvals
@@ -122,8 +122,10 @@ def main(root, data_dir, bid, argv):
             reason = 'owner approved a near-identical copy'
         elif answer != 'passed' and ns >= IDENTICAL and ns > ys:
             reason = 'owner rejected a near-identical copy'
-        elif answer == 'passed' and (ys >= APPROVED_LIKE or score >= MODEL_SURE):
-            reason = 'resembles an owner approval' if ys >= APPROVED_LIKE else 'model is confident'
+        elif answer == 'passed' and ys >= APPROVED_LIKE and ys >= ns:
+            reason = 'resembles an owner approval'
+        elif answer == 'passed' and score >= MODEL_SURE:
+            reason = 'model is confident'
         if reason:
             listed.append({'n': n, 'answer': answer, 'reason': reason, 'score': round(score, 3),
                            'approvedSim': round(ys, 3), 'approvedId': ids[yi],
