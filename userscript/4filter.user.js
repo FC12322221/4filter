@@ -1,15 +1,15 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.2.0
+// @version      2.3.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
 // @homepageURL  https://github.com/FC12322221/4filter
-// @match        https://boards.4chan.org/*/thread/*
-// @match        https://boards.4chan.org/*/res/*
-// @match        https://boards.4chan.org/*/catalog
-// @match        https://boards.4chan.org/*/
+// @match        https://boards.4chan.org/*
+// @match        https://boards.4channel.org/*
+// @downloadURL  https://raw.githubusercontent.com/FC12322221/4filter/main/userscript/4filter.user.js
+// @updateURL    https://raw.githubusercontent.com/FC12322221/4filter/main/userscript/4filter.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -34,7 +34,10 @@ const warn = (...a) => console.warn(LOG_PREFIX, ...a);
 const logError = (...a) => console.error(LOG_PREFIX, ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-let filteredImageHashes = GM_getValue("filteredImageHashes", []).filter(e => e.trim() !== "");
+const HASH_RE = /^[0-9a-f]{64}$/i;
+const validHashes = list => (Array.isArray(list) ? list : []).filter(e => typeof e === "string" && HASH_RE.test(e.trim())).map(e => e.trim().toLowerCase());
+const readStoredList = () => validHashes(GM_getValue("filteredImageHashes", []));
+let filteredImageHashes = readStoredList();
 let alreadyNotifiedMD5s = GM_getValue("alreadyNotifiedMD5s", []);
 // In-memory copies of the stored MD5/hash lists, as Sets. These lists are checked for every matched
 // image on a page, and reading a stored list parses the whole of it, which got slow as the lists grew.
@@ -43,7 +46,15 @@ let alreadyNotifiedMD5s = GM_getValue("alreadyNotifiedMD5s", []);
 const storedSets = {};
 const storedSet = key => storedSets[key] ||= new Set(GM_getValue(key, []));
 if (typeof GM_addValueChangeListener === "function") {
-    for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes", "liveRejected"]) {
+    // A hash accepted or added in another tab hides matching images here too (a long-lived thread tab
+    // used to keep matching against the list it loaded with).
+    GM_addValueChangeListener("filteredImageHashes", (k, oldValue, newValue, remote) => {
+        if (!remote) return;
+        filteredImageHashes = validHashes(newValue);
+        rebuildHashBinaries();
+        recheckPage();
+    });
+    for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes", "liveRejected", "sentTo4chanX"]) {
         GM_addValueChangeListener(key, (k, oldValue, newValue, remote) => {
             if (!remote) return;
             storedSets[k] = new Set(newValue || []);
@@ -103,42 +114,74 @@ if (!GM_getValue("hammingDefault15", false)) {
 }
 
 
-// Precomputed binary forms of stored hashes for faster comparison
-// Stored hashes packed into one flat array of 32-bit words (8 per hash) for fast comparison.
-let filteredHashWords = new Uint32Array(0);
-let filteredHashIndex = []; // position in filteredHashWords -> index in filteredImageHashes
-
+// Stored hashes, indexed by (popcount of the top 128 bits, popcount of the bottom 128). A hash and its
+// mirror image have the same two counts, and the Hamming distance between two hashes is at least the
+// sum of the differences of their counts, so only buckets within that sum of the query need checking:
+// about 11x fewer comparisons than scanning the whole list (measured at 12,700 hashes), same results.
+const HALF = 129;
+let hashIndex = { words: new Uint32Array(0), order: [], start: new Int32Array(HALF * HALF + 1) };
+function halfCounts(w) {
+    let t = 0, b = 0;
+    for (let k = 0; k < 4; k++) t += popcount32(w[k]);
+    for (let k = 4; k < 8; k++) b += popcount32(w[k]);
+    return [t, b];
+}
 function rebuildHashBinaries() {
-    const valid = [];
-    filteredImageHashes.forEach((h, i) => { const w = hexToWords(h); if (w && w.length === 8) valid.push([w, i]); });
-    filteredHashWords = new Uint32Array(valid.length * 8);
-    filteredHashIndex = valid.map(([w, i], n) => { filteredHashWords.set(w, n * 8); return i; });
+    const items = [];
+    filteredImageHashes.forEach((h, i) => {
+        const w = hexToWords(h);
+        if (w && w.length === 8) { const [t, b] = halfCounts(w); items.push({ w, i, key: t * HALF + b }); }
+    });
+    items.sort((a, b) => a.key - b.key);
+    const words = new Uint32Array(items.length * 8), order = new Array(items.length), start = new Int32Array(HALF * HALF + 1);
+    items.forEach((it, n) => { words.set(it.w, n * 8); order[n] = it.i; });
+    for (let key = 0, j = 0; key < start.length; key++) { while (j < items.length && items[j].key < key) j++; start[key] = j; }
+    hashIndex = { words, order, start };
 }
 
-// Add one hash to the packed array without re-parsing the whole list.
-function appendHashBinary(hash, index) {
-    const w = hexToWords(hash);
-    if (!w || w.length !== 8) return;
-    const grown = new Uint32Array(filteredHashWords.length + 8);
-    grown.set(filteredHashWords);
-    grown.set(w, filteredHashWords.length);
-    filteredHashWords = grown;
-    filteredHashIndex.push(index);
-}
-
-// Hash cache: MD5 -> hash, so thumbnails seen before aren't downloaded and hashed again.
+// Hash cache: image key (MD5, or board/file number for catalog thumbnails, which carry no MD5) -> hash,
+// so thumbnails seen before aren't downloaded and hashed again. Least recently used entries go first.
+// Written to storage at most every 10 s (it's one ~0.5 MB value, copied to every open 4chan tab), and
+// when the page is left.
 const HASH_CACHE_MAX = 5000;
 let hashCache = new Map(Object.entries(GM_getValue("hashCache", {})));
-let hashCacheTimer = null;
+let hashCacheTimer = null, hashCacheDirty = false;
+const saveHashCache = () => { if (!hashCacheDirty) return; hashCacheDirty = false; clearTimeout(hashCacheTimer); hashCacheTimer = null; GM_setValue("hashCache", Object.fromEntries(hashCache)); };
+window.addEventListener("pagehide", saveHashCache);
 
+function hashCacheGet(key) {
+    const h = key && hashCache.get(key);
+    if (h) { hashCache.delete(key); hashCache.set(key, h); }
+    return h || null;
+}
 function hashCacheSet(key, hash) {
     if (!key || hashCache.get(key) === hash) return;
     hashCache.delete(key);
     hashCache.set(key, hash);
     while (hashCache.size > HASH_CACHE_MAX) hashCache.delete(hashCache.keys().next().value);
-    clearTimeout(hashCacheTimer);
-    hashCacheTimer = setTimeout(() => GM_setValue("hashCache", Object.fromEntries(hashCache)), 2000);
+    hashCacheDirty = true;
+    if (!hashCacheTimer) hashCacheTimer = setTimeout(saveHashCache, 10000);
 }
+
+// The thumbnail every hash is computed from: 4chan's own i.4cdn.org/<board>/<file>s.jpg, the file the
+// collector hashes. Not the displayed image, which can be a spoiler placeholder or (with 4chan X's
+// "Replace JPG" and similar) the full-size file. Null when there is none (e.g. deleted files).
+const THUMB_SELECTOR = "a.fileThumb > img, a.fileThumb > video, a.catalog-link > img.catalog-thumb, div.thread img.thumb";
+function thumbUrl(img) {
+    const src = img.getAttribute("src") || "";
+    let m = src.match(/\/\/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
+    if (!m) m = (img.closest("a.fileThumb")?.getAttribute("href") || "").match(/\/\/i\.4cdn\.org\/(\w+)\/(\d+)\.\w+/);
+    return m ? `https://i.4cdn.org/${m[1]}/${m[2]}s.jpg` : null;
+}
+// The MD5 is moved to data-fourfilter-md5 while 4filter hides the post (see hidePost), so read both.
+const md5Of = img => img && (img.getAttribute("data-md5") || img.getAttribute("data-fourfilter-md5")) || null;
+function imageKey(img) {
+    const md5 = md5Of(img);
+    if (md5) return md5;
+    const m = (thumbUrl(img) || "").match(/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
+    return m ? `${m[1]}/${m[2]}` : null;
+}
+const isPostHidden = post => !!(post.hidden || post.closest(".hidden, [hidden]") || post.querySelector("div.stub"));
 
 rebuildHashBinaries();
 
@@ -193,6 +236,11 @@ function main() {
         .fourfilter-tile.rejected img { opacity: 0.25; }
         .fourfilter-tile.rejected::after { content: "✕"; position: absolute; color: #f44; font-size: 72px; font-weight: bold; pointer-events: none; }
         .fourfilter-q { position: absolute; top: 1px; left: 3px; color: #fc3; font-weight: bold; text-shadow: 0 0 2px #000; }
+        .fourfilter-tile.sure { width: 96px; height: 96px; }
+        .fourfilter-tile.sure img { width: 92px; height: 92px; }
+        .fourfilter-tile.sure.rejected::after { font-size: 48px; }
+        .fourfilter-m { position: absolute; top: 1px; right: 3px; color: #9cf; font-size: 11px; font-weight: bold; text-shadow: 0 0 2px #000; }
+        .fourfilter-review-group { flex-basis: 100%; color: #aaa; font-size: 12px; margin: 4px 0 0 2px; }
         .fourfilter-link { position: absolute; bottom: 1px; right: 3px; color: #8cf; text-decoration: none; text-shadow: 0 0 2px #000; }
         .fourfilter-review-actions { text-align: center; margin-top: 0.8em; }
         .fourfilter-review-actions button { margin: 0 0.3em; }
@@ -231,29 +279,34 @@ function main() {
         .fourfilter-live-badge { margin-left: 0.3em; font-size: 11px; color: #c90; user-select: none; }
         .fourfilter-live-badge a { text-decoration: none; padding: 0 0.15em; }
         #fourfilter-live-status { color: #888; }
+        #fourfilter-hidden-count { cursor: pointer; user-select: none; color: #888; }
+        .fourfilter-revealed { outline: 2px dashed #c33; outline-offset: -2px; }
+        #fourfilter-canvas-status { color: #e55; }
     `);
 
-    // The userscript manager may inject this after the page's load event has already fired (common on
-    // the catalog, which loads fast from cache); waiting for "load" then meant nothing ever attached.
-    const onReady = fn => document.readyState === "complete" ? fn() : window.addEventListener("load", fn, { once: true });
+    // Start as soon as the page's HTML is parsed. Waiting for "load" left listed images visible until
+    // every ad and font had arrived (about 3 s in a test with one slow resource). The userscript
+    // manager may also inject this after that point already, in which case it starts at once.
+    const onReady = fn => document.readyState !== "loading" ? fn() : document.addEventListener("DOMContentLoaded", fn, { once: true });
     onReady(function () {
+        canvasReadsOk();
         let settingsDialog = document.createElement("dialog");
         settingsDialog.id = "fourfilter-settings-dialog";
         settingsDialog.innerHTML = `
             <span id="fourfilter-closebtn" title="Close" onclick="this.closest('dialog').close()">❌</span>
             <h3>4filter</h3>
-            Filtered thumbnail hashes (comma-separated) <sup>[1]</sup> :<br />
-            <textarea id="fourfilter-hashes-textbox" placeholder="List of comma-separated hashes">${filteredImageHashes.join(",")}</textarea><br />
+            Filtered thumbnail hashes (comma-separated) <sup>[1]</sup> : <span id="fourfilter-list-count"></span><br />
+            <textarea id="fourfilter-hashes-textbox" placeholder="List of comma-separated hashes"></textarea><br />
             <input type="checkbox" id="fourfilter-checkbox-usefourchanx" ${settings.use4chanX ? "checked" : ""}><label for="fourfilter-checkbox-usefourchanx">Integrate with 4chan X (${is4chanXActive() ? "<span class='fourfilter-positive'>Detected</span>" : "<span class='fourfilter-negative'>Not detected</span>"})</label><br />
             <input type="checkbox" id="fourfilter-checkbox-hidecompletely" class="fourfilter-indented-checkbox" ${settings.hideCompletely ? "checked" : ""}><label for="fourfilter-checkbox-hidecompletely">Hide matched media completely instead of leaving a stub <sup>[2]</sup></label><br />
             <input type="checkbox" id="fourfilter-checkbox-add-to-filter" class="fourfilter-indented-checkbox" ${settings.addTo4chanXFilter ? "checked" : ""}><label for="fourfilter-checkbox-add-to-filter">Add matched media to 4chan X's Image MD5 filter</label><br />
             <input type="checkbox" id="fourfilter-checkbox-add-to-filter-nostub" class="fourfilter-indented-checkbox-2" ${settings.addTo4chanXFilterNoStub ? "checked" : ""}><label for="fourfilter-checkbox-add-to-filter-nostub">Add <code>stub:no;</code> to generated 4chan X filters to override stub setting <sup>[3]</sup></label><br /><br />
             <input type="checkbox" id="fourfilter-checkbox-hash-instead-of-btn" ${settings.showHashInstead ? "checked" : ""}><label for="fourfilter-checkbox-hash-instead-of-btn">Show copiable media hash on posts instead of the filter button</label><br />
-            Text to show on the hide button: <input type="text" id="fourfilter-hide-button-text" value="${settings.hideBtnText || "×"}" /><br /><br />
+            Text to show on the hide button: <input type="text" id="fourfilter-hide-button-text" value="${escapeHtml(settings.hideBtnText || "×")}" /><br /><br />
             Hamming distance <sup>[4]</sup> : <input type="number" value="${settings.hammingDistance}" max="256" min="0" id="fourfilter-hamming-distance-numeric" /><br />
             <input type="checkbox" id="fourfilter-checkbox-mirrored" ${settings.matchMirrored ? "checked" : ""}><label for="fourfilter-checkbox-mirrored">Also match horizontally mirrored copies</label><br /><br />
             <b>4filter list</b><br />
-            GitHub repository: <input type="text" id="fourfilter-github-repo" value="${settings.githubRepo || ""}" placeholder="owner/repo" /><br />
+            GitHub repository: <input type="text" id="fourfilter-github-repo" value="${escapeHtml(settings.githubRepo || "")}" placeholder="owner/repo" /><br />
             Access token: <input type="password" id="fourfilter-github-token" value="" placeholder="${settings.githubToken ? "saved (type to replace)" : "github_pat_…"}" autocomplete="new-password" data-lpignore="true" /> <sup>[5]</sup><br />
             Passphrase: <input type="password" id="fourfilter-filter-key" value="" placeholder="${settings.filterKey ? "saved (type to replace)" : "4filter passphrase"}" autocomplete="new-password" data-lpignore="true" /> <sup>[6]</sup><br />
             <button type="button" id="fourfilter-open-review">Review new filters</button><br /><br />
@@ -265,7 +318,9 @@ function main() {
             </select><br />
             <span id="fourfilter-live-status">${liveStatusText()}</span><br /><br />
             <input type="checkbox" id="fourfilter-checkbox-show-popup" ${settings.showNewFilterPopup ? "checked" : ""}><label for="fourfilter-checkbox-show-popup">Show corner popup for newly similarity-filtered images</label><br />
-            <button type="button" id="fourfilter-clear-notified">Clear already-notified MD5 list</button><br /><br />
+            <button type="button" id="fourfilter-clear-notified">Clear already-notified MD5 list</button>
+            <button type="button" id="fourfilter-clear-unfiltered" title="Images you un-filtered can be hidden by hash again">Forget un-filtered images</button><br />
+            <span id="fourfilter-canvas-status"></span><br /><br />
             <small>
                 <div class="fourfilter-footnote"><sup>[1]</sup> 16×16 average hashes (64 hex characters).</div>
                 <div class="fourfilter-footnote"><sup>[2]</sup> If stubs are turned off in 4chan X, this has no effect.</div>
@@ -301,8 +356,11 @@ function main() {
         document.querySelector("#fourfilter-clear-notified")?.addEventListener("click", function() {
             alreadyNotifiedMD5s = [];
             updateStoredList("alreadyNotifiedMD5s", () => []);
-            updateStoredList("unfilteredMD5s", () => []);
             alert("Already-notified MD5 list cleared.");
+        });
+        document.querySelector("#fourfilter-clear-unfiltered")?.addEventListener("click", function() {
+            updateStoredList("unfilteredMD5s", () => []);
+            alert("Un-filtered images forgotten: they can be hidden by hash again.");
         });
 
         document.querySelector("#fourfilter-save-button")?.addEventListener("click", function() {
@@ -330,9 +388,21 @@ function main() {
             if (keyField) keyField.value = "";
             GM_setValue("settings", settings);
 
-            let raw = document.querySelector("#fourfilter-hashes-textbox")?.value || "";
-            filteredImageHashes = raw.split(",").map(e => e.trim()).filter(e => e !== "");
-            GM_setValue("filteredImageHashes", [...new Set(filteredImageHashes)]);
+            // The list is written only if you edited it, and then only your edits are applied, to the
+            // stored list as it is now: another tab may have added hashes since this page loaded (saving
+            // the stale copy used to delete them).
+            const box = document.querySelector("#fourfilter-hashes-textbox");
+            if (box && box.dataset.loaded === "1" && box.value !== settingsListSnapshot) {
+                const was = new Set(validHashes(settingsListSnapshot.split(","))), now = new Set(validHashes(box.value.split(",")));
+                const added = [...now].filter(h => !was.has(h)), removed = new Set([...was].filter(h => !now.has(h)));
+                const bad = box.value.split(",").map(e => e.trim()).filter(e => e && !HASH_RE.test(e)).length;
+                if (bad) alert(`${bad} entr${bad === 1 ? "y isn't" : "ies aren't"} a 64-character hash and ${bad === 1 ? "was" : "were"} left out.`);
+                const next = readStoredList().filter(h => !removed.has(h));
+                const seenNow = new Set(next);
+                for (const h of added) if (!seenNow.has(h)) { next.push(h); seenNow.add(h); }
+                GM_setValue("filteredImageHashes", next);
+                log(`Settings: list edited (${added.length} added, ${removed.size} removed)`);
+            }
             location.reload();
         });
 
@@ -344,28 +414,33 @@ function main() {
             }
         });
 
+        const hiddenCount = document.createElement("span");
+        hiddenCount.id = "fourfilter-hidden-count";
+        hiddenCount.title = "Posts 4filter hid on this page: click to show them (outlined), click again to hide them";
+        hiddenCount.addEventListener("click", e => { e.preventDefault(); toggleReveal(); });
         if (is4chanXActive() && settings.use4chanX) {
             let btn = document.createElement("span");
             btn.innerText = "4filter";
             btn.id = "fourfilter-settings-btn";
             btn.classList.add("shortcut", "brackets-wrap");
-            btn.addEventListener("click", () => document.querySelector("#fourfilter-settings-dialog")?.showModal());
+            btn.addEventListener("click", openSettings);
             // 4chan X's header can appear after this runs (often on the catalog): keep trying for 15 s.
             const place = () => {
                 const anchor = document.querySelector("span#shortcut-settings");
                 if (!anchor) return false;
                 anchor.insertAdjacentElement("afterend", btn);
+                btn.insertAdjacentElement("afterend", hiddenCount);
                 const badge = document.querySelector("#fourfilter-review-btn") || pendingBadge;
                 if (badge) { btn.insertAdjacentElement("afterend", badge); updateReviewBadge(); }
+                updateHiddenCount();
                 return true;
             };
             if (!place()) { let tries = 0; const t = setInterval(() => { if (place() || ++tries > 60) clearInterval(t); }, 250); }
         } else {
             let anchor = document.querySelector("div.navLinks.desktop") || document.querySelector("div#ctrl-top") || document.querySelector("span.navLinks");
             if (anchor) anchor.insertAdjacentHTML("beforeend", ` [ <a id="fourfilter-settings-btn" href="#">4filter</a> ]`);
-            document.querySelector("#fourfilter-settings-btn")?.addEventListener("click", () => {
-                document.querySelector("#fourfilter-settings-dialog")?.showModal();
-            });
+            document.querySelector("#fourfilter-settings-btn")?.addEventListener("click", e => { e.preventDefault(); openSettings(); });
+            document.querySelector("#fourfilter-settings-btn")?.insertAdjacentElement("afterend", hiddenCount);
         }
         buildReviewUI();
         if (settings.liveMode !== "off") {
@@ -394,7 +469,7 @@ function main() {
             panel.style.display = "none";
         });
 
-        let images = document.querySelectorAll("a.fileThumb > img, a.catalog-link > img.catalog-thumb, div.thread img.thumb");
+        let images = document.querySelectorAll(THUMB_SELECTOR);
         let md5Hashes4chanX = [];
 
         images.forEach(img => {
@@ -417,9 +492,14 @@ function main() {
 
         // Watch the whole page: 4chan X builds (and rebuilds, on sort or search) the catalog after load,
         // so the thread/board container may not exist yet when this runs.
-        new MutationObserver(() => {
+        let parseWaitingSince = 0;
+        const holdsThumb = n => n.nodeType === 1 && (n.matches(THUMB_SELECTOR) || !!n.querySelector(THUMB_SELECTOR));
+        new MutationObserver(records => {
+            if (!records.some(r => Array.prototype.some.call(r.addedNodes, holdsThumb))) return;
+            const now = Date.now();
+            if (!parseWaitingSince) parseWaitingSince = now;
             clearTimeout(parseTimeout);
-            parseTimeout = setTimeout(parseNewPosts, 150);
+            parseTimeout = setTimeout(() => { parseWaitingSince = 0; parseNewPosts(); }, now - parseWaitingSince > 1000 ? 0 : 150);
         }).observe(document.body, { subtree: true, childList: true });
     });
 }
@@ -435,14 +515,16 @@ async function processOneImage(img, md5Collector) {
         let post = getPostFromImg(img);
         if (!post) return;
         // Already hidden (e.g. by 4chan X's MD5 filter): nothing to do.
-        if (post.querySelector("div.stub") || post.classList.contains("hidden") || post.offsetParent === null) return;
+        if (isPostHidden(post)) return;
 
-        let md5 = img.getAttribute("data-md5");
-        let hash = md5 ? hashCache.get(md5) : null;
+        const url = thumbUrl(img);
+        if (!url) return; // no 4chan thumbnail (deleted file, placeholder)
+        let md5 = md5Of(img), key = imageKey(img);
+        let hash = hashCacheGet(key);
         if (!hash) {
-            hash = await getImageHash(img.src);
+            hash = await getImageHash(url);
             if (!hash) return;
-            if (md5) hashCacheSet(md5, hash);
+            hashCacheSet(key, hash);
         }
         img.setAttribute("data-fourfilter-ahash", hash);
 
@@ -455,15 +537,17 @@ async function processOneImage(img, md5Collector) {
         }
 
         let match = findHashMatch(hash);
-        if (!match) { if (!isUnfiltered(md5)) liveEnqueue(img, post, md5, hash); return; }
-        if (isUnfiltered(md5)) return;
+        if (!match) { if (!isUnfiltered(key)) liveEnqueue(img, post, md5, hash); return; }
+        if (isUnfiltered(key)) return;
 
         hidePost(hash, post, false);
-        if (settings.showNewFilterPopup && md5 && !isNotified(md5) && !isManualHash(match.storedHash)) {
+        if (settings.showNewFilterPopup && key && !isNotified(key) && !isManualHash(match.storedHash)) {
             queueNewFilterNotification(img, match, post);
-            rememberNotified(md5);
+            rememberNotified(key);
         }
-        if (md5 && md5Collector && settings.use4chanX && is4chanXActive() && settings.addTo4chanXFilter) {
+        // 4chan X never hides a thread's OP with its MD5 filter, so sending OPs there only repeats work.
+        const opInThread = post.classList.contains("opContainer") && /\/(thread|res)\//.test(location.pathname);
+        if (md5 && md5Collector && settings.use4chanX && is4chanXActive() && settings.addTo4chanXFilter && !opInThread) {
             md5Collector.push(md5);
         }
     } catch (e) {
@@ -471,32 +555,47 @@ async function processOneImage(img, md5Collector) {
     }
 }
 
-// Distance to stored hash n, giving up as soon as it exceeds the limit.
+// Distance to stored hash n (in index order), giving up as soon as it exceeds the limit.
 function distanceTo(w, n, limit) {
-    const o = n * 8;
+    const o = n * 8, words = hashIndex.words;
     let d = 0;
     for (let k = 0; k < 8; k++) {
-        d += popcount32(w[k] ^ filteredHashWords[o + k]);
+        d += popcount32(w[k] ^ words[o + k]);
         if (d > limit) return d;
     }
     return d;
 }
 
-// First stored hash within the Hamming limit, checking the mirrored image too.
+// A stored hash within the Hamming limit, checking the mirrored image too.
 function findHashMatch(hash) {
     const w = hexToWords(hash);
     if (!w || w.length !== 8) return null;
     const wf = settings.matchMirrored ? flipWords(w) : null;
     const limit = settings.hammingDistance;
-    const count = filteredHashIndex.length;
-    for (let n = 0; n < count; n++) {
-        const d = distanceTo(w, n, limit);
-        const df = wf ? distanceTo(wf, n, limit) : 999;
-        if (d <= limit || df <= limit) {
-            return { kind: "hash", storedHash: filteredImageHashes[filteredHashIndex[n]], distance: Math.min(d, df), mirrored: df < d };
+    const [qt, qb] = halfCounts(w);
+    const { order, start } = hashIndex;
+    for (let t = Math.max(0, qt - limit); t <= Math.min(HALF - 1, qt + limit); t++) {
+        const r = limit - Math.abs(t - qt);
+        const from = start[t * HALF + Math.max(0, qb - r)], to = start[t * HALF + Math.min(HALF - 1, qb + r) + 1];
+        for (let n = from; n < to; n++) {
+            const d = distanceTo(w, n, limit);
+            const df = wf ? distanceTo(wf, n, limit) : 999;
+            if (d <= limit || df <= limit) {
+                return { kind: "hash", storedHash: filteredImageHashes[order[n]], distance: Math.min(d, df), mirrored: df < d };
+            }
         }
     }
     return null;
+}
+
+// Another tab changed the list: hide what now matches on this page.
+function recheckPage() {
+    document.querySelectorAll("[data-fourfilter-ahash]").forEach(img => {
+        const post = getPostFromImg(img);
+        if (!post || isPostHidden(post)) return;
+        const match = findHashMatch(img.getAttribute("data-fourfilter-ahash"));
+        if (match && !isUnfiltered(imageKey(img))) hidePost(null, post, false);
+    });
 }
 
 // Large preview while hovering a thumbnail in the "Newly filtered" panel.
@@ -524,13 +623,14 @@ function hidePanelHover() {
 function queueNewFilterNotification(img, match, post) {
     if (!img || !post || newFilterQueue.some(item => item.post === post)) return;
     newFilterQueue.push({
-        src: img.src,
+        src: thumbUrl(img) || img.src, // 4chan's thumbnail, also for spoilered posts
         // Full-size image: the thumbnail's link on thread pages (videos fall back to the thumbnail).
         full: (() => {
             const href = img.closest("a.fileThumb")?.href || "";
             return /\.(jpe?g|png|gif|webp)(\?|$)/i.test(href) ? href : null;
         })(),
-        md5: img.getAttribute("data-md5"),
+        md5: md5Of(img),
+        key: imageKey(img),
         img,
         kind: match.kind,
         p: match.p,
@@ -562,17 +662,18 @@ function renderPanel() {
         let desc = live ? `Live model: ${Math.round(100 * item.p)}% likely pepe/wojak`
             : `Dist: ${item.distance ?? "?"}${item.mirrored ? " (mirrored)" : ""} · <code>${(item.matchedStoredHash || "").slice(0, 12)}…</code>`;
         div.innerHTML = live ? `
-            <img src="${item.src || ""}">
+            <img src="${escapeHtml(item.src || "")}">
             <div class="info">
                 ${desc}<br>
                 <button data-idx="${idx}" class="live-no" title="Show it, and teach the model it was wrong">✗ Not pepe/wojak</button>
                 <button data-idx="${idx}" class="live-ok" title="Put it on your list, and teach the model it was right">✓ Right</button>
             </div>
         ` : `
-            <img src="${item.src || ""}">
+            <img src="${escapeHtml(item.src || "")}">
             <div class="info">
                 ${desc}<br>
-                <button data-idx="${idx}" class="unfilter">Un-filter</button>
+                <button data-idx="${idx}" class="unfilter" title="Show this image and don't hide it again">Un-filter</button>
+                <button data-idx="${idx}" class="removehash" title="Take the stored hash it matched off your list (when that hash itself is wrong)">Remove hash</button>
                 <button data-idx="${idx}" class="copyhash">Copy hash</button>
             </div>
         `;
@@ -583,6 +684,7 @@ function renderPanel() {
         thumb?.addEventListener("mouseenter", () => showPanelHover(item));
         thumb?.addEventListener("mouseleave", hidePanelHover);
         div.querySelector(".unfilter")?.addEventListener("click", () => unfilterByIndex(idx));
+        div.querySelector(".removehash")?.addEventListener("click", () => unfilterByIndex(idx, true));
         div.querySelector(".copyhash")?.addEventListener("click", () => {
             navigator.clipboard?.writeText(item.matchedStoredHash || "").catch(() => {});
         });
@@ -591,25 +693,24 @@ function renderPanel() {
     panel.style.display = "block";
 }
 
-function unfilterByIndex(idx) {
+// Un-filter: show this image and never hide it again by hash. The stored hash it matched stays on the
+// list (it is usually a real pepe/wojak that this image happened to come close to); "Remove hash" is
+// for when the stored hash itself is wrong.
+function unfilterByIndex(idx, removeHash = false) {
     let item = newFilterQueue[idx];
     if (!item) return;
 
-    filteredImageHashes = GM_getValue("filteredImageHashes", []).filter(h => h !== item.matchedStoredHash);
-    GM_setValue("filteredImageHashes", filteredImageHashes);
-    rebuildHashBinaries();
-
-    let textbox = document.querySelector("#fourfilter-hashes-textbox");
-    if (textbox) textbox.value = filteredImageHashes.join(",");
-
-    if (item.post) {
-        item.post.classList.remove("hidden");
-        item.post.querySelector("a.show-reply-button")?.click();
+    if (removeHash && item.matchedStoredHash) {
+        filteredImageHashes = readStoredList().filter(h => h !== item.matchedStoredHash);
+        GM_setValue("filteredImageHashes", filteredImageHashes);
+        rebuildHashBinaries();
     }
+    if (item.post) showPost(item.post, true);
 
     // Other stored hashes may still be close enough to match this image, which used to hide it again
     // on the next page load and put its MD5 straight back into 4chan X's filter. Remember it instead.
-    if (item.md5) updateStoredList("unfilteredMD5s", l => l.includes(item.md5) ? l : l.concat(item.md5).slice(-5000));
+    const key = item.key || item.md5;
+    if (key) updateStoredList("unfilteredMD5s", l => l.includes(key) ? l : l.concat(key).slice(-5000));
 
     // Also take this post's MD5 back out of 4chan X's filter, so it doesn't stay hidden there.
     if (item.md5 && is4chanXActive()) {
@@ -621,7 +722,7 @@ function unfilterByIndex(idx) {
 }
 
 function parseNewPosts() {
-    let images = document.querySelectorAll("a.fileThumb > img, a.catalog-link > img.catalog-thumb, div.thread img.thumb");
+    let images = document.querySelectorAll(THUMB_SELECTOR);
     for (let img of images) {
         let post = getPostFromImg(img);
         if (!post || post.getAttribute("data-fourfilter-parsed")) continue;
@@ -640,76 +741,166 @@ function addHideButton(post) {
     hideBtn.title = "Filter this image (double-click)";
     hideBtn.classList.add("fourfilter-hide-button");
 
-    let lastClick = 0;
-    hideBtn.addEventListener("click", function() {
-        const now = Date.now();
-        if (now - lastClick < 400) {
-            let img = post.querySelector("a.fileThumb > img, a.catalog-link > img.catalog-thumb, div.thread img.thumb");
-            if (!img) return;
-            let aHash = img.getAttribute("data-fourfilter-ahash");
-            let md5hash = img.getAttribute("data-md5");
-            if (!aHash) return;
-
-            const done = hidePost(aHash, post, true);
-            liveRecordDecision(img, 1);
-            liveUnblur(post);
-            const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false };
-
-            if (md5hash && !isNotified(md5hash)) {
-                rememberNotified(md5hash);
-                undo.md5Notified = true;
-            }
-            if (!isManualHash(aHash)) {
-                updateStoredList("manualHashes", l => l.concat(aHash).slice(-20000));
-                undo.manualHashAdded = true;
-            }
-            // Hiding it yourself overrides an earlier un-filter of the same image.
-            if (md5hash && isUnfiltered(md5hash)) updateStoredList("unfilteredMD5s", l => l.filter(m => m !== md5hash));
-
-            if (is4chanXActive() && settings.addTo4chanXFilter && md5hash) {
-                update4chanXFilter(md5hash);
-                undo.md5Filtered = true;
-            }
-            showUndoToast("Image filtered.", () => undoHide(undo));
-            lastClick = 0;
-        } else {
-            lastClick = now;
-        }
-    });
-
     let anchor = post.querySelector("div.catalog-stats") || post.querySelector("span.postNum.desktop") || post.querySelector("div.meta");
     if (anchor) anchor.insertAdjacentElement("afterend", hideBtn);
 }
 
+// Clicks on 4filter's buttons inside posts, handled once for the whole page: 4chan X's hover and inline
+// quote previews clone posts without their listeners, so per-button listeners left the copies dead.
+document.addEventListener("click", e => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const live = t.closest(".fourfilter-live-badge a");
+    if (live) {
+        e.preventDefault();
+        const post = live.closest("div.catalog-thread, div.postContainer, div.thread");
+        const img = post && post.querySelector(THUMB_SELECTOR);
+        if (img) liveVerdict(img, post, live.classList.contains("ok") ? 1 : 0);
+        return;
+    }
+    const btn = t.closest(".fourfilter-hide-button");
+    if (!btn) return;
+    const now = Date.now(), last = Number(btn.dataset.lastClick || 0);
+    if (now - last >= 400) { btn.dataset.lastClick = String(now); return; }
+    btn.dataset.lastClick = "0";
+    const post = btn.closest("div.catalog-thread") || btn.closest("div.postContainer") || btn.closest("div.thread");
+    if (post) hideButtonDoubleClick(post);
+}, true);
+
+function hideButtonDoubleClick(post) {
+    const img = post.querySelector(THUMB_SELECTOR);
+    const aHash = img && img.getAttribute("data-fourfilter-ahash");
+    if (!aHash) return;
+    const md5hash = md5Of(img), key = imageKey(img);
+
+    const done = hidePost(aHash, post, true);
+    const liveKeyRecorded = liveRecordDecision(img, 1);
+    liveUnblur(post);
+    const undo = { post, hash: aHash, md5: md5hash, ...done, md5Notified: false, md5Filtered: false, liveKey: liveKeyRecorded };
+
+    if (key && !isNotified(key)) {
+        rememberNotified(key);
+        undo.md5Notified = true;
+        undo.notifiedKey = key;
+    }
+    if (!isManualHash(aHash)) {
+        updateStoredList("manualHashes", l => l.concat(aHash).slice(-20000));
+        undo.manualHashAdded = true;
+    }
+    // Hiding it yourself overrides an earlier un-filter of the same image.
+    if (key && isUnfiltered(key)) { updateStoredList("unfilteredMD5s", l => l.filter(m => m !== key)); undo.unfilterCleared = key; }
+
+    if (is4chanXActive() && settings.use4chanX && settings.addTo4chanXFilter && md5hash) {
+        update4chanXFilter(md5hash);
+        undo.md5Filtered = true;
+    }
+    showUndoToast("Image filtered.", () => undoHide(undo));
+}
+
+// The settings dialog's list is filled when the dialog opens (as the textarea's value: never parsed as
+// HTML), not on every page load: at 12,000+ hashes that was close to a megabyte of text in each page.
+let settingsListSnapshot = "";
+function openSettings() {
+    const dlg = document.querySelector("#fourfilter-settings-dialog");
+    if (!dlg) return;
+    const box = dlg.querySelector("#fourfilter-hashes-textbox");
+    filteredImageHashes = readStoredList();
+    settingsListSnapshot = filteredImageHashes.join(",");
+    if (box) { box.value = settingsListSnapshot; box.dataset.loaded = "1"; }
+    const count = dlg.querySelector("#fourfilter-list-count");
+    if (count) count.textContent = `(${filteredImageHashes.length})`;
+    const canvas = dlg.querySelector("#fourfilter-canvas-status");
+    if (canvas) canvas.textContent = canvasReadsOk() ? "" : "Warning: this browser alters what pages read back from a canvas (a privacy setting?), so thumbnail hashes won't match the list.";
+    const live = dlg.querySelector("#fourfilter-live-status");
+    if (live) live.textContent = liveStatusText();
+    dlg.showModal();
+}
+const escapeHtml = v => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// Hashing needs the canvas to return the pixels drawn on it. Some privacy settings (Firefox's
+// resistFingerprinting, canvas-blocker add-ons) add noise or return blank data, which silently breaks
+// every match; this draws a known pattern and reads it back.
+let canvasOk = null;
+function canvasReadsOk() {
+    if (canvasOk !== null) return canvasOk;
+    try {
+        const c = document.createElement("canvas");
+        c.width = c.height = 16;
+        const ctx = c.getContext("2d", { willReadFrequently: true });
+        const img = ctx.createImageData(16, 16);
+        for (let i = 0; i < img.data.length; i += 4) { img.data[i] = (i * 7) & 255; img.data[i + 1] = (i * 13) & 255; img.data[i + 2] = (i * 29) & 255; img.data[i + 3] = 255; }
+        ctx.putImageData(img, 0, 0);
+        const back = ctx.getImageData(0, 0, 16, 16).data;
+        canvasOk = back.every((v, i) => v === img.data[i]);
+    } catch (e) { canvasOk = false; }
+    if (!canvasOk) warn("Canvas reads come back altered (a privacy setting?): thumbnail hashes won't match the list.");
+    return canvasOk;
+}
+
+// Posts 4filter hid on this page (for the "hidden" count in the header and showing them again).
+const hiddenByUs = new Set();
+
 // Returns what was done, so hiding can be undone.
 function hidePost(hash, post, addHash) {
     const done = { hashAdded: false, pressedHide: false };
-    if (addHash && hash) {
-        filteredImageHashes = GM_getValue("filteredImageHashes", []);
+    if (addHash && hash && HASH_RE.test(hash)) {
+        filteredImageHashes = readStoredList();
         if (!filteredImageHashes.includes(hash)) {
             done.hashAdded = true;
             filteredImageHashes.push(hash);
-            let unique = [...new Set(filteredImageHashes.filter(e => e.trim() !== ""))];
-            GM_setValue("filteredImageHashes", unique);
+            GM_setValue("filteredImageHashes", filteredImageHashes);
             rebuildHashBinaries();
-            let textbox = document.querySelector("#fourfilter-hashes-textbox");
-            if (textbox) textbox.value = unique.join(",");
         }
     }
     if (!post) return done;
 
+    // 4chan X's gallery lists every thumbnail with a data-md5 attribute, hidden or not: move it aside
+    // while the post is hidden (md5Of reads both), and put it back when it's shown again.
+    post.querySelectorAll("[data-md5]").forEach(el => { el.setAttribute("data-fourfilter-md5", el.getAttribute("data-md5")); el.removeAttribute("data-md5"); });
     // With "hide completely", hide the post ourselves: the hash and MD5 filters hide it again on every
     // load anyway, and 4chan X's own hide button would leave a manual hide that has no way to undo it.
-    // With stubs, use 4chan X's hide so you get its stub (which has a show button).
-    if (is4chanXActive() && settings.use4chanX && !settings.hideCompletely) {
+    // With stubs, use 4chan X's hide so you get its stub (which has a show button). OPs on thread pages
+    // and catalog threads have no such button, so those are hidden directly either way.
+    const hideButton = post.querySelector("a.hide-reply-button");
+    if (is4chanXActive() && settings.use4chanX && !settings.hideCompletely && hideButton) {
         if (!post.querySelector("div.stub")) {
-            post.querySelector("a.hide-reply-button")?.click();
+            hideButton.click();
             done.pressedHide = true;
         }
     } else {
         post.classList.add("hidden");
+        hiddenByUs.add(post);
+        updateHiddenCount();
     }
     return done;
+}
+
+// Show a post 4filter hid (un-filter, undo, ✗ on a live-model call, or "show hidden").
+function showPost(post, pressedHide = false) {
+    if (!post) return;
+    post.classList.remove("hidden");
+    hiddenByUs.delete(post);
+    post.querySelectorAll("[data-fourfilter-md5]").forEach(el => { el.setAttribute("data-md5", el.getAttribute("data-fourfilter-md5")); el.removeAttribute("data-fourfilter-md5"); });
+    if (pressedHide) post.querySelector("a.show-reply-button")?.click();
+    updateHiddenCount();
+}
+
+// Header count of posts 4filter hid on this page; clicking it shows them, outlined, or hides them again.
+let revealing = false;
+function updateHiddenCount() {
+    const el = document.querySelector("#fourfilter-hidden-count");
+    if (!el) return;
+    const n = [...hiddenByUs].filter(p => p.isConnected).length;
+    el.textContent = n ? (revealing ? ` [hide ${n} again]` : ` [${n} hidden]`) : "";
+}
+function toggleReveal() {
+    revealing = !revealing;
+    for (const post of hiddenByUs) {
+        if (!post.isConnected) continue;
+        post.classList.toggle("hidden", !revealing);
+        post.classList.toggle("fourfilter-revealed", revealing);
+    }
+    updateHiddenCount();
 }
 
 // Brief message with an Undo button after filtering an image.
@@ -739,17 +930,16 @@ function showUndoToast(text, onUndo, ms = 8000) {
 
 function undoHide(n) {
     if (n.hashAdded) {
-        filteredImageHashes = GM_getValue("filteredImageHashes", []).filter(h => h !== n.hash);
+        filteredImageHashes = readStoredList().filter(h => h !== n.hash);
         GM_setValue("filteredImageHashes", filteredImageHashes);
         rebuildHashBinaries();
-        const textbox = document.querySelector("#fourfilter-hashes-textbox");
-        if (textbox) textbox.value = filteredImageHashes.join(",");
     }
     if (n.md5Filtered) remove4chanXFilter(n.md5);
-    if (n.md5Notified) forgetNotified(n.md5);
+    if (n.md5Notified) forgetNotified(n.notifiedKey || n.md5);
+    if (n.unfilterCleared) updateStoredList("unfilteredMD5s", l => l.includes(n.unfilterCleared) ? l : l.concat(n.unfilterCleared).slice(-5000));
     if (n.manualHashAdded) updateStoredList("manualHashes", l => l.filter(h => h !== n.hash));
-    n.post.classList.remove("hidden");
-    if (n.pressedHide) n.post.querySelector("a.show-reply-button")?.click();
+    if (n.liveKey) liveRetract(n.liveKey);
+    showPost(n.post, n.pressedHide);
 }
 
 // Edits to 4chan X's MD5 filter go through its settings UI, so run them one at a time.
@@ -760,7 +950,7 @@ function edit4chanXFilter(transformLines) {
         document.querySelector("a.settings-link")?.click();
         document.querySelector("div#overlay")?.classList.add("hidden");
         document.querySelector("a.tab-filter")?.click();
-        let sel = document.querySelector("select[name=filter]");
+        const sel = document.querySelector("select[name=filter]");
         if (sel) {
             sel.value = "MD5";
             sel.dispatchEvent(new Event("change"));
@@ -781,7 +971,8 @@ function edit4chanXFilter(transformLines) {
                     warn("4chan X's MD5 filter field didn't appear within 5 s; filter not updated.");
                 }
                 document.querySelector("div#overlay")?.classList.remove("hidden");
-                document.querySelector("a.close.fa.fa-times")?.click();
+                (document.querySelector("#fourchanx-settings a.close") || document.querySelector("#overlay a.close") ||
+                 document.querySelector("a.close.fa.fa-times"))?.click();
                 resolve();
             }
         }, 100);
@@ -799,10 +990,17 @@ function edit4chanXFilter(transformLines) {
 // classifier was trained on.
 const LIVE_ORT_VERSION = "1.31.1";
 const LIVE_WASM_URL = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${LIVE_ORT_VERSION}/dist/ort-wasm-simd-threaded.wasm`;
+// SHA-256 of the files above and of the vendored runtime script (the copy the worker runs): a file
+// that doesn't match is refused, not cached. The image model's own hash comes with the classifier.
+const LIVE_WASM_SHA256 = "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d";
+const LIVE_ORT_JS_SHA256 = "2200524e6f8ef1c52c900fd64cdb38874303846e555ec9160b82802cfd6ed3bd";
+const liveOrtJsUrl = () => `https://raw.githubusercontent.com/${settings.githubRepo || "FC12322221/4filter"}/main/userscript/vendor/ort-${LIVE_ORT_VERSION}-wasm-classic.js`;
 const LIVE_CLASSIFIER_MAX_AGE_MS = 3 * 3600e3;
+const LIVE_IDLE_MS = 120000;  // unload the image model after this long with nothing to judge (frees ~150 MB per tab)
 const LIVE = {
-    state: "off", detail: "", error: null, model: null, nets: null, session: null,
-    queue: [], running: false, times: [], judged: 0, blurred: 0, hidden: 0,
+    state: "off", detail: "", error: null, model: null, nets: null, encId: null,
+    engine: null, engineStarting: null, engineFailures: 0, workerRefused: false, idleTimer: null,
+    queue: [], running: false, times: [], judged: 0, blurred: 0, hidden: 0, fromCache: 0,
     vectors: new Map(),      // md5 or hash -> embedding of images judged on this page (for ✓/✗)
     scores: new Map()        // md5 or hash -> score, this page
 };
@@ -822,9 +1020,11 @@ function liveStatusText() {
     if (LIVE.state !== "ready") return LIVE.detail || LIVE.state;
     const ms = LIVE.times.length ? Math.round(LIVE.times.reduce((a, b) => a + b, 0) / LIVE.times.length) : null;
     const m = LIVE.model;
+    const engine = LIVE.engine ? (LIVE.engine.kind === "worker" ? "in a background worker" : "on the page itself")
+        : LIVE.engineStarting ? `starting${LIVE.detail ? ` (${LIVE.detail})` : ""}` : LIVE.judged ? "unloaded while idle" : "not needed yet";
     return `ready (classifier ${m.version}, ${m.trainedAt.slice(0, 10)}, ${m.labels.rows} labels)` +
-        ` · this page: ${LIVE.judged} judged, ${LIVE.blurred} blurred, ${LIVE.hidden} hidden` +
-        (ms != null ? ` · ${ms} ms per image` : "");
+        ` · this page: ${LIVE.judged} judged (${LIVE.fromCache} from the cache), ${LIVE.blurred} blurred, ${LIVE.hidden} hidden` +
+        ` · image model ${engine}` + (ms != null ? `, ${ms} ms per image` : "");
 }
 
 // ---- storage: IndexedDB of the page's origin (the image model is too big for userscript storage)
@@ -863,14 +1063,39 @@ function gmGet(url, { type = "arraybuffer", headers = {}, timeout = 600000, onpr
     });
 }
 
-// A large file, downloaded once and kept in IndexedDB under its URL.
-async function liveFile(url, label) {
-    const cached = await idbGet("files", url);
-    if (cached && cached.byteLength) return cached;
-    const r = await gmGet(url, { onprogress: (a, b) => setLiveStatus("loading", `downloading ${label}: ${Math.round(100 * a / b)}% of ${(b / 1e6).toFixed(0)} MB`) });
-    if (r.status !== 200 || !r.response || !r.response.byteLength) throw new Error(`${label}: HTTP ${r.status} from ${url}`);
-    await idbPut("files", url, r.response);
-    return r.response;
+async function sha256Hex(buf) {
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+    return Array.from(d, b => b.toString(16).padStart(2, "0")).join("");
+}
+// A large file, downloaded once and kept in IndexedDB under its URL. With `sha256`, a file that doesn't
+// match is refused (and a cached copy that doesn't match is dropped). Tabs opened together download it
+// once: the others wait for the first and then read the cache.
+async function liveFile(url, label, sha256 = null) {
+    const fromCache = async () => {
+        const c = await idbGet("files", url);
+        const buf = c && (c.buf || (c.byteLength ? c : null));
+        if (!buf || !buf.byteLength) return null;
+        if (!sha256 || c.sha256 === sha256) return buf;
+        const got = await sha256Hex(buf); // cached by an older version without its hash, or replaced
+        if (got === sha256) { await idbPut("files", url, { buf, sha256 }); return buf; } // before the caller hands buf to a worker
+        warn(`Live model: cached ${label} doesn't match its expected SHA-256; downloading it again`);
+        return null;
+    };
+    const download = async () => {
+        const cached = await fromCache();
+        if (cached) return cached;
+        const r = await gmGet(url, { onprogress: (a, b) => setLiveStatus(LIVE.state, `downloading ${label}: ${Math.round(100 * a / b)}% of ${(b / 1e6).toFixed(0)} MB`) });
+        if (r.status !== 200 || !r.response || !r.response.byteLength) throw Object.assign(new Error(`${label}: HTTP ${r.status} from ${url}`), { fileError: true });
+        if (sha256) {
+            const got = await sha256Hex(r.response);
+            if (got !== sha256) throw Object.assign(new Error(`${label} from ${url} isn't the expected file (SHA-256 ${got.slice(0, 12)}…, expected ${sha256.slice(0, 12)}…)`), { fileError: true });
+        }
+        await idbPut("files", url, { buf: r.response, sha256 });
+        return r.response;
+    };
+    const quick = await fromCache();
+    if (quick) return quick;
+    return navigator.locks?.request ? navigator.locks.request(`fourfilter-download ${url}`, download) : download();
 }
 
 // The classifier: re-checked every few hours (a conditional request, so unchanged = nothing downloaded).
@@ -883,9 +1108,9 @@ async function liveClassifier() {
         if (r.status === 304 && cached) { await idbPut("files", "classifier", { ...cached, checkedAt: Date.now() }); return JSON.parse(cached.text); }
         if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
         const etag = (r.headers.match(/^etag:\s*(.*)$/im) || [])[1];
-        JSON.parse(r.text);
+        const model = JSON.parse(r.text); // not cached unless it parses
         await idbPut("files", "classifier", { text: r.text, etag: etag && etag.trim(), checkedAt: Date.now() });
-        return JSON.parse(r.text);
+        return model;
     } catch (e) {
         if (cached) { warn("Live model: couldn't refresh the classifier, using the cached one:", e.message); return JSON.parse(cached.text); }
         throw new Error(`couldn't get the classifier (${e.message})`);
@@ -906,52 +1131,199 @@ async function liveInit() {
     if (settings.liveMode === "off" || LIVE.state !== "off") return;
     try {
         setLiveStatus("loading", "loading the classifier");
-        if (typeof ort === "undefined" || !ort.InferenceSession) throw new Error("the ONNX runtime didn't load (check the userscript's @require)");
         const model = await liveClassifier();
         if (model.format !== 1) throw new Error(`classifier format ${model.format} needs a newer userscript`);
         LIVE.model = model;
         LIVE.nets = model.nets.map(n => ({ w1: float16s(n.w1), b1: float16s(n.b1), w2: float16s(n.w2), b2: n.b2 }));
-        setLiveStatus("loading", "loading the ONNX runtime");
-        ort.env.wasm.numThreads = 1;
-        ort.env.wasm.proxy = false;
-        ort.env.wasm.wasmBinary = await liveFile(LIVE_WASM_URL, "the ONNX runtime");
-        const encoder = await liveFile(model.encoder.url, "the image model");
-        setLiveStatus("loading", "starting the image model");
-        const t0 = performance.now();
-        LIVE.session = await ort.InferenceSession.create(new Uint8Array(encoder), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
-        log(`Live model ready in ${Math.round(performance.now() - t0)} ms: classifier ${model.version}, hide >= ${model.thresholds.hide?.toFixed(3)}, blur >= ${model.thresholds.blur?.toFixed(3)}`);
+        // Scores cached with this image model can be re-scored when only the classifier changed.
+        LIVE.encId = model.encoder.sha256 || `${model.encoder.name}@${model.encoder.url}`;
+        log(`Live model ready: classifier ${model.version}, hide >= ${model.thresholds.hide?.toFixed(3)}, blur >= ${model.thresholds.blur?.toFixed(3)}`);
         setLiveStatus("ready");
         livePump();
         flushLiveDecisions();
-        if (Math.random() < 0.05) livePruneScores();
+        if (Date.now() - GM_getValue("livePrunedAt", 0) > 86400e3) { GM_setValue("livePrunedAt", Date.now()); livePruneScores(); }
     } catch (e) {
-        LIVE.error = e && e.message || String(e);
-        logError("Live model unavailable:", e);
-        setLiveStatus("error");
+        liveFail(e);
     }
+}
+function liveFail(e) {
+    LIVE.error = e && e.message || String(e);
+    logError("Live model unavailable:", e);
+    setLiveStatus("error");
+}
+
+// ---- the image model: in a background worker when the page allows one, so judging doesn't freeze the
+// page (about 100 ms per image), else on the page itself. Started when an image needs judging (scores
+// of images judged before are cached), unloaded after LIVE_IDLE_MS without work.
+async function liveGetEngine() {
+    if (LIVE.engine) return LIVE.engine;
+    return LIVE.engineStarting ||= (async () => {
+        const enc = LIVE.model.encoder, t0 = performance.now();
+        try {
+            let engine = null;
+            if (typeof Worker === "function" && !LIVE.workerRefused) {
+                try { engine = await liveWorkerEngine(enc); }
+                catch (e) {
+                    // A file that can't be had fails on the page too: say so instead of downloading it again.
+                    if (e && e.fileError && !/runtime script/.test(e.message)) { liveFail(e); throw Object.assign(e, { engineStart: true }); }
+                    LIVE.workerRefused = true;
+                    warn("Live model: no background worker (" + (e && e.message || e) + "); judging on the page itself");
+                }
+            }
+            if (!engine) {
+                try { engine = await liveMainEngine(enc); }
+                catch (e) { liveFail(e); throw Object.assign(e instanceof Error ? e : new Error(String(e)), { engineStart: true }); }
+            }
+            log(`Live model: image model started ${engine.kind === "worker" ? "in a background worker" : "on the page"} in ${Math.round(performance.now() - t0)} ms`);
+            return LIVE.engine = engine;
+        } finally {
+            LIVE.engineStarting = null;
+            setLiveStatus(LIVE.state, "");
+        }
+    })();
+}
+function liveDropEngine() {
+    try { LIVE.engine?.close(); } catch (e) {}
+    LIVE.engine = null;
+}
+const liveL2 = y => { let n = 0; for (let i = 0; i < y.length; i++) n += y[i] * y[i]; n = Math.sqrt(n) + 1e-9; return Float32Array.from(y, v => v / n); };
+async function liveMainEngine(enc) {
+    if (typeof ort === "undefined" || !ort.InferenceSession) throw new Error("the ONNX runtime didn't load (check the userscript's @require)");
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = false;
+    ort.env.wasm.wasmBinary = await liveFile(LIVE_WASM_URL, "the ONNX runtime", LIVE_WASM_SHA256);
+    const bytes = await liveFile(enc.url, "the image model", enc.sha256 || null);
+    const session = await ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    return {
+        kind: "main",
+        async embed(px) {
+            const x = preprocessLikeServer(px.data, px.width, px.height, enc.size, enc.mean, enc.std);
+            const out = await session.run({ [enc.input]: new ort.Tensor("float32", x, [1, 3, enc.size, enc.size]) });
+            return liveL2(out[enc.output].data);
+        },
+        close() { session.release?.(); }
+    };
+}
+// The worker runs the vendored runtime (the same file as the @require, checked against its hash) and the
+// same preprocessing functions as the page, copied in as source text.
+function liveWorkerSource() {
+    function workerMain() {
+        let session = null, enc = null;
+        const l2 = y => { let n = 0; for (let i = 0; i < y.length; i++) n += y[i] * y[i]; n = Math.sqrt(n) + 1e-9; return Float32Array.from(y, v => v / n); };
+        self.onmessage = async e => {
+            const m = e.data;
+            try {
+                if (m.type === "init") {
+                    ort.env.wasm.numThreads = 1;
+                    ort.env.wasm.proxy = false;
+                    ort.env.wasm.wasmBinary = m.wasm;
+                    enc = m.enc;
+                    session = await ort.InferenceSession.create(new Uint8Array(m.model), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+                    self.postMessage({ id: m.id, ok: true });
+                } else if (m.type === "embed") {
+                    const x = preprocessLikeServer(new Uint8ClampedArray(m.rgba), m.w, m.h, enc.size, enc.mean, enc.std);
+                    const out = await session.run({ [enc.input]: new ort.Tensor("float32", x, [1, 3, enc.size, enc.size]) });
+                    const v = l2(out[enc.output].data);
+                    self.postMessage({ id: m.id, ok: true, v }, [v.buffer]);
+                }
+            } catch (err) {
+                self.postMessage({ id: m.id, ok: false, error: String(err && err.message || err) });
+            }
+        };
+    }
+    return [`const PIL_PRECISION_BITS = ${PIL_PRECISION_BITS};`, `const pilClip8 = ${pilClip8};`, `const pyRound = ${pyRound};`,
+        String(pilBicubic), String(pilCoeffs), String(pilResizeBicubic), String(preprocessLikeServer), `(${workerMain})();`].join("\n");
+}
+async function liveWorkerEngine(enc) {
+    const [ortJs, wasm, bytes] = await Promise.all([
+        liveFile(liveOrtJsUrl(), "the ONNX runtime script", LIVE_ORT_JS_SHA256),
+        liveFile(LIVE_WASM_URL, "the ONNX runtime", LIVE_WASM_SHA256),
+        liveFile(enc.url, "the image model", enc.sha256 || null)
+    ]);
+    const url = URL.createObjectURL(new Blob([new TextDecoder().decode(ortJs), "\n", liveWorkerSource()], { type: "text/javascript" }));
+    const pending = new Map();
+    let seq = 0, dead = null, worker;
+    const fail = err => { dead = err; for (const p of pending.values()) p.reject(err); pending.clear(); };
+    const call = (msg, transfer, ms) => new Promise((resolve, reject) => {
+        if (dead) return reject(dead);
+        const id = ++seq;
+        const t = setTimeout(() => { pending.delete(id); reject(new Error(`the worker didn't answer within ${ms / 1000} s`)); }, ms);
+        pending.set(id, { resolve: v => { clearTimeout(t); resolve(v); }, reject: e => { clearTimeout(t); reject(e); } });
+        worker.postMessage({ ...msg, id }, transfer);
+    });
+    try {
+        worker = new Worker(url); // the page's content security policy can refuse this (then: on the page)
+        worker.onmessage = e => { const p = pending.get(e.data && e.data.id); if (!p) return; pending.delete(e.data.id); e.data.ok ? p.resolve(e.data) : p.reject(new Error(e.data.error)); };
+        worker.onerror = e => { e.preventDefault?.(); fail(new Error(e.message || "the worker couldn't start")); };
+        await call({ type: "init", wasm, model: bytes, enc: { size: enc.size, mean: enc.mean, std: enc.std, input: enc.input, output: enc.output } }, [wasm, bytes], 120000);
+    } catch (e) {
+        worker?.terminate();
+        throw e;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+    return {
+        kind: "worker",
+        async embed(px) { return (await call({ type: "embed", rgba: px.data.buffer, w: px.width, h: px.height }, [px.data.buffer], 30000)).v; },
+        close() { fail(new Error("unloaded")); worker.terminate(); }
+    };
 }
 
 function liveEnqueue(img, post, md5, hash) {
     if (settings.liveMode === "off" || LIVE.state === "error") return;
-    const src = img.getAttribute("src") || "";
-    if (!/\/\/i\.4cdn\.org\//.test(img.src) || /spoiler/i.test(src)) return; // spoilers and placeholders: nothing to judge
+    const url = thumbUrl(img);
+    if (!url) return; // no 4chan thumbnail (deleted file, placeholder): nothing to judge
     if (isLiveRejected(liveKey(md5, hash))) return;
-    LIVE.queue.push({ img, post, md5, hash });
+    LIVE.queue.push({ img, post, md5, hash, url });
     livePump();
 }
 
+// The queued image nearest the part of the page you're looking at (in page order among those on screen).
+function liveNextJob() {
+    const vh = window.innerHeight || 800;
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < LIVE.queue.length; i++) {
+        const r = LIVE.queue[i].img.getBoundingClientRect();
+        const d = r.bottom < 0 ? -r.bottom : r.top > vh ? r.top - vh : 0;
+        if (d < bestD) { bestD = d; best = i; if (d === 0) break; }
+    }
+    return best < 0 ? null : LIVE.queue.splice(best, 1)[0];
+}
 async function livePump() {
     if (LIVE.running || LIVE.state !== "ready") return;
     LIVE.running = true;
+    clearTimeout(LIVE.idleTimer);
     try {
-        while (LIVE.queue.length) {
-            const job = LIVE.queue.shift();
-            try { await liveJudge(job); } catch (e) { warn("Live model: couldn't judge an image:", job.img?.src, e); }
+        let job;
+        while (LIVE.state === "ready" && (job = liveNextJob())) {
+            try {
+                await liveJudge(job);
+                LIVE.engineFailures = 0;
+            } catch (e) {
+                if (e && e.engineStart) break; // couldn't start the image model at all: the status says why
+                warn("Live model: couldn't judge an image:", job.url, e);
+                // The image model failed while running (a worker that died, say): start it afresh; after
+                // three failures in a row in a worker, run it on the page instead; on the page, give up.
+                if (e && e.engine) {
+                    const kind = LIVE.engine?.kind;
+                    liveDropEngine();
+                    if (++LIVE.engineFailures >= 3) {
+                        if (kind === "worker") { LIVE.workerRefused = true; LIVE.engineFailures = 0; }
+                        else { liveFail(e); break; }
+                    }
+                }
+            }
             await new Promise(r => setTimeout(r, 0)); // let the page breathe between images
         }
     } finally {
         LIVE.running = false;
         setLiveStatus(LIVE.state, LIVE.detail);
+        LIVE.idleTimer = setTimeout(() => {
+            if (LIVE.running || LIVE.queue.length || !LIVE.engine) return;
+            liveDropEngine();
+            log("Live model: nothing to judge for a while; image model unloaded");
+            setLiveStatus(LIVE.state, LIVE.detail);
+        }, LIVE_IDLE_MS);
     }
 }
 
@@ -973,14 +1345,18 @@ function liveScoreVector(v) {
 async function liveEmbed(src) {
     const px = await getThumbPixels(src);
     if (!px) return null;
-    const enc = LIVE.model.encoder;
-    const x = preprocessLikeServer(px.data, px.width, px.height, enc.size, enc.mean, enc.std);
-    const out = await LIVE.session.run({ [enc.input]: new ort.Tensor("float32", x, [1, 3, enc.size, enc.size]) });
-    const y = out[enc.output].data;
-    let n = 0;
-    for (let i = 0; i < y.length; i++) n += y[i] * y[i];
-    n = Math.sqrt(n) + 1e-9;
-    return Float32Array.from(y, v => v / n);
+    try {
+        const engine = await liveGetEngine();
+        const t = performance.now(); // the image model's time per image, not counting its start
+        const v = await engine.embed(px);
+        LIVE.times.push(performance.now() - t);
+        if (LIVE.times.length > 50) LIVE.times.shift();
+        return v;
+    } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        err.engine = true;
+        throw err;
+    }
 }
 
 async function liveJudge(job) {
@@ -990,22 +1366,23 @@ async function liveJudge(job) {
     let p = LIVE.scores.get(key);
     if (p == null && key) {
         // Judged before (another page, or before a reload): its score and embedding are cached. The
-        // embedding is kept so a ✓/✗ later can still be saved as a training example.
+        // embedding is kept so a ✓/✗ later can still be saved as a training example, and so a new
+        // classifier can re-score the image without running the image model again.
         const cached = await idbGet("scores", key);
-        if (cached && cached.v === LIVE.model.version && cached.e) {
-            p = cached.p;
-            LIVE.vectors.set(key, dequantizeVector(cached.e));
+        if (cached && cached.e && (cached.v === LIVE.model.version || cached.enc === LIVE.encId)) {
+            const v = dequantizeVector(cached.e);
+            LIVE.vectors.set(key, v);
+            if (cached.v === LIVE.model.version) p = cached.p;
+            else { p = liveScoreVector(v); idbPut("scores", key, { ...cached, v: LIVE.model.version, p, at: Date.now() }); }
+            LIVE.fromCache++;
         }
     }
     if (p == null) {
-        const t = performance.now();
-        const v = await liveEmbed(img.src);
+        const v = await liveEmbed(job.url || thumbUrl(img));
         if (!v) return;
         p = liveScoreVector(v);
-        LIVE.times.push(performance.now() - t);
-        if (LIVE.times.length > 50) LIVE.times.shift();
         LIVE.vectors.set(key, v);
-        if (key) idbPut("scores", key, { v: LIVE.model.version, p, e: quantizeVector(v), at: Date.now() });
+        if (key) idbPut("scores", key, { v: LIVE.model.version, enc: LIVE.encId, p, e: quantizeVector(v), at: Date.now() });
     }
     LIVE.scores.set(key, p);
     LIVE.judged++;
@@ -1028,9 +1405,7 @@ function liveBlur(img, post, p) {
     const badge = document.createElement("span");
     badge.className = "fourfilter-live-badge";
     badge.title = `4filter live model: ${Math.round(100 * p)}% likely pepe/wojak. ✓ filters it (and teaches the model it was right), ✗ shows it (and teaches it that it wasn't).`;
-    badge.innerHTML = `${Math.round(100 * p)}% <a class="ok" href="#">✓</a> <a class="no" href="#">✗</a>`;
-    badge.querySelector(".ok").addEventListener("click", e => { e.preventDefault(); liveVerdict(img, post, 1); });
-    badge.querySelector(".no").addEventListener("click", e => { e.preventDefault(); liveVerdict(img, post, 0); });
+    badge.innerHTML = `${Math.round(100 * p)}% <a class="ok" href="#" title="Right: filter it">✓</a> <a class="no" href="#" title="Wrong: show it">✗</a>`;
     const anchor = post.querySelector("div.catalog-stats") || post.querySelector("span.postNum.desktop") || post.querySelector("div.meta") || img.parentElement;
     anchor.insertAdjacentElement("afterend", badge);
 }
@@ -1042,22 +1417,44 @@ function liveUnblur(post) {
 
 // Your verdict on one of the live model's calls (1: it is pepe/wojak, 0: it isn't).
 function liveVerdict(img, post, label) {
-    const md5 = img.getAttribute("data-md5"), hash = img.getAttribute("data-fourfilter-ahash");
+    const md5 = md5Of(img), hash = img.getAttribute("data-fourfilter-ahash");
     const key = liveKey(md5, hash);
-    liveRecordDecision(img, label);
+    const recorded = liveRecordDecision(img, label);
+    const wasBlurred = !!post.querySelector(".fourfilter-live-badge");
     liveUnblur(post);
     if (label === 1) {
         // Same as the hide button: the image's hash goes on your list, so copies of it are hidden too.
         const done = hidePost(hash, post, true);
         const manualHashAdded = !!hash && !isManualHash(hash);
         if (manualHashAdded) updateStoredList("manualHashes", l => l.concat(hash).slice(-20000));
-        showUndoToast("Image filtered.", () => { undoHide({ post, hash, md5, ...done, manualHashAdded }); });
+        showUndoToast("Image filtered.", () => {
+            undoHide({ post, hash, md5, ...done, manualHashAdded, liveKey: recorded });
+            if (wasBlurred) liveBlur(img, post, LIVE.scores.get(key) ?? 0);
+        });
     } else {
         if (key) updateStoredList("liveRejected", l => l.includes(key) ? l : l.concat(key).slice(-20000));
-        post.classList.remove("hidden");
-        post.querySelector("a.show-reply-button")?.click();
+        const wasHidden = hiddenByUs.has(post) || !!post.querySelector("div.stub");
+        showPost(post, true);
+        showUndoToast("Shown; the model will learn it was wrong.", () => {
+            if (key) updateStoredList("liveRejected", l => l.filter(k => k !== key));
+            if (recorded) liveRetract(recorded);
+            if (wasHidden) hidePost(hash, post, false);
+            else if (wasBlurred) liveBlur(img, post, LIVE.scores.get(key) ?? 0);
+        });
     }
 }
+// Undo of a ✓/✗ (or of the hide button): withdraw the training example. A withdrawal (label null) is
+// saved even when the decision itself hadn't been saved yet, since another tab may be saving it right now.
+function liveRetract(key) {
+    if (!key) return;
+    const [md5, hash] = HASH_RE.test(key) ? [null, key] : [key, null]; // liveKey: the MD5 (base64), else the hash
+    const d = { md5, hash, label: null, at: liveDay() };
+    updateStoredList("liveDecisions", l => l.filter(x => liveKey(x.md5, x.hash) !== key).concat(d).slice(-5000));
+    clearTimeout(liveFlushTimer);
+    liveFlushTimer = setTimeout(flushLiveDecisions, 20000);
+}
+// Decisions go to the public repo, so they carry the day, not the time (and no board).
+const liveDay = () => new Date().toISOString().slice(0, 10);
 
 function dequantizeVector([b64, s]) {
     const bin = atob(b64), v = new Float32Array(bin.length);
@@ -1092,17 +1489,17 @@ function quantizeVector(v) {
 
 // Decisions wait in userscript storage until saved to feedback/live-<UTC day>.json on GitHub.
 function liveRecordDecision(img, label) {
-    const md5 = img.getAttribute("data-md5"), hash = img.getAttribute("data-fourfilter-ahash");
+    const md5 = md5Of(img), hash = img.getAttribute("data-fourfilter-ahash");
     const key = liveKey(md5, hash), v = LIVE.vectors.get(key);
-    if (!v || !LIVE.model) return; // judged on an earlier page: no embedding at hand (the hash still counts)
-    const board = (location.pathname.split("/")[1] || "").replace(/[^a-z0-9]/gi, "");
+    if (!key || !v || !LIVE.model) return null; // not judged on this page: no embedding at hand (the hash still counts)
     const decision = {
-        md5, hash, board, label, p: Math.round(1000 * (LIVE.scores.get(key) ?? 0)) / 1000,
-        model: LIVE.model.encoder.name, classifier: LIVE.model.version, emb: quantizeVector(v), at: new Date().toISOString()
+        md5, hash, label, p: Math.round(1000 * (LIVE.scores.get(key) ?? 0)) / 1000,
+        model: LIVE.model.encoder.name, classifier: LIVE.model.version, emb: quantizeVector(v), at: liveDay()
     };
     updateStoredList("liveDecisions", l => l.filter(d => liveKey(d.md5, d.hash) !== key).concat(decision).slice(-5000));
     clearTimeout(liveFlushTimer);
     liveFlushTimer = setTimeout(flushLiveDecisions, 20000);
+    return key;
 }
 
 let liveFlushTimer = null, liveFlushing = false;
@@ -1120,15 +1517,19 @@ async function flushLiveDecisions() {
                     const existing = await ghRequest("GET", `${path}?ref=main`);
                     let doc = { live: true, decisions: [] };
                     if (existing && existing.content) doc = JSON.parse(decodeURIComponent(escape(atob(existing.content.replace(/\s/g, "")))));
+                    else if (existing && existing.sha && existing.size > 0) doc = await ghRequest("GET", `${path}?ref=main`, { raw: true, timeout: 60000 }); // over 1 MB
+                    if (!doc || !Array.isArray(doc.decisions)) throw new Error(`${path} isn't a decisions file; not overwriting it`);
                     const keys = new Set(list.map(d => liveKey(d.md5, d.hash)));
                     doc.decisions = doc.decisions.filter(d => !keys.has(liveKey(d.md5, d.hash))).concat(list);
                     await ghRequest("PUT", path, { body: {
-                        message: `Live model feedback ${day}: ${list.filter(d => d.label === 1).length} right, ${list.filter(d => d.label === 0).length} wrong`,
+                        message: `Live model feedback ${day}: ${list.filter(d => d.label === 1).length} right, ${list.filter(d => d.label === 0).length} wrong` +
+                            (list.some(d => d.label == null) ? `, ${list.filter(d => d.label == null).length} withdrawn` : ""),
                         content: btoa(unescape(encodeURIComponent(JSON.stringify(doc)))), branch: "main",
                         ...(existing && existing.sha ? { sha: existing.sha } : {})
                     } });
-                    const saved = new Set(list.map(d => liveKey(d.md5, d.hash) + d.at));
-                    updateStoredList("liveDecisions", l => l.filter(d => !saved.has(liveKey(d.md5, d.hash) + d.at)));
+                    // Drop what was saved, unless it changed meanwhile (a newer decision on the same image).
+                    const saved = new Set(list.map(d => liveKey(d.md5, d.hash) + "|" + d.label + "|" + d.at));
+                    updateStoredList("liveDecisions", l => l.filter(d => !saved.has(liveKey(d.md5, d.hash) + "|" + d.label + "|" + d.at)));
                     log(`Live model: saved ${list.length} decision(s) to ${path}`);
                     break;
                 } catch (e) {
@@ -1386,9 +1787,19 @@ function explainGitHubError(e) {
     return e.message;
 }
 
-async function listDir(dir) {
-    const list = await ghRequest("GET", `contents/${dir}?ref=main`);
-    return Array.isArray(list) ? list.filter(f => f.type === "file" && f.name.endsWith(".json")) : [];
+// The .json files in some top-level folders of main. The contents API lists at most 1,000 files per
+// folder (candidates/ passes that within weeks, and the newest batches would silently drop off the end);
+// the git trees API has no such cap (100,000 entries).
+async function listRepoDirs(dirs) {
+    const root = await ghRequest("GET", "git/trees/main");
+    const out = {};
+    await Promise.all(dirs.map(async d => {
+        const e = root && Array.isArray(root.tree) ? root.tree.find(t => t.path === d && t.type === "tree") : null;
+        const t = e ? await ghRequest("GET", `git/trees/${e.sha}`) : null;
+        if (t && t.truncated) warn(`GitHub cut the listing of ${d}/ short; some batches may be missing`);
+        out[d] = t && Array.isArray(t.tree) ? t.tree.filter(x => x.type === "blob" && x.path.endsWith(".json")).map(x => ({ name: x.path, sha: x.sha, size: x.size })) : [];
+    }));
+    return out;
 }
 
 // ---- pending feedback queue (kept in the userscript manager's storage)
@@ -1434,13 +1845,40 @@ async function saveFeedbackEntry(entry, report) {
     }
 }
 
-// Upload everything in the pending queue, one batch at a time. Only one upload runs at once.
+// Several batches' decisions as one commit (git data API): 5 requests whatever the number of batches,
+// instead of 2 per batch, and one commit (and one guard run) instead of one per batch.
+async function saveFeedbackInOneCommit(entries, report) {
+    const files = entries.map(e => ({ path: `feedback/${e.name}`, mode: "100644", type: "blob", content: JSON.stringify(e.fb, null, 1) }));
+    const acc = entries.reduce((n, e) => n + e.fb.accepted.length, 0), rej = entries.reduce((n, e) => n + e.fb.rejected.length, 0);
+    const message = `Feedback for ${entries.length} batches (${entries[0].batch} … ${entries[entries.length - 1].batch}): ${acc} accepted, ${rej} rejected`;
+    for (let attempt = 1; ; attempt++) {
+        try {
+            const ref = await ghRequest("GET", "git/ref/heads/main");
+            const head = ref && ref.object && ref.object.sha;
+            if (!head) throw new Error("couldn't read main's latest commit"); // then: one batch at a time
+            const commit = await ghRequest("GET", `git/commits/${head}`);
+            const tree = await ghRequest("POST", "git/trees", { body: { base_tree: commit.tree.sha, tree: files } });
+            if (tree.sha === commit.tree.sha) return "already saved";
+            const next = await ghRequest("POST", "git/commits", { body: { message, tree: tree.sha, parents: [head] } });
+            await ghRequest("PATCH", "git/refs/heads/main", { body: { sha: next.sha, force: false } }); // 422 if main moved meanwhile: retried
+            return "saved";
+        } catch (e) {
+            const delay = retryDelayFor(e, attempt);
+            if (delay == null) throw e;
+            report(`Saving: ${e.message}. Retrying in ${Math.round(delay / 1000)} s…`);
+            await sleep(delay);
+        }
+    }
+}
+
+// Upload everything in the pending queue: several batches as one commit, else (or if that fails) one
+// batch at a time. Only one upload runs at once.
 let feedbackFlush = null;
 function flushPendingFeedback(report = () => {}) {
     if (!feedbackFlush) {
         feedbackFlush = doFlushPendingFeedback(report)
             .catch(e => { logError("Saving feedback failed unexpectedly:", e); return { saved: 0, already: 0, failed: [{ batch: "all", message: e.message }] }; })
-            .finally(() => { feedbackFlush = null; updateRetryButton(); updateReviewBadge(); });
+            .finally(() => { feedbackFlush = null; forgetPendingList(); updateRetryButton(); updateReviewBadge(); });
     }
     return feedbackFlush;
 }
@@ -1451,6 +1889,24 @@ async function doFlushPendingFeedback(report) {
     if (!queue.length) return result;
     const t0 = performance.now();
     log(`Saving decisions for ${queue.length} batch(es): ${queue.map(q => q.batch).join(", ")}`);
+    if (queue.length > 1) {
+        report(`Saving your decisions to GitHub (${queue.length} batches in one commit)…`);
+        try {
+            const outcome = await saveFeedbackInOneCommit(queue, report);
+            const names = new Set(queue.map(q => q.name));
+            storePendingFeedback(loadPendingFeedback().filter(q => !names.has(q.name)));
+            if (outcome === "saved") result.saved = queue.length; else result.already = queue.length;
+            log(`Saved ${queue.length} batches in one commit (${outcome}) in ${Math.round(performance.now() - t0)} ms`);
+            return result;
+        } catch (e) {
+            if (e.fatal || [401, 403, 404].includes(e.status) && !isRateLimit(e)) {
+                logError(`Saving in one commit failed: ${e.message}`);
+                queue.forEach(q => result.failed.push({ batch: q.batch, message: explainGitHubError(e) }));
+                return result;
+            }
+            warn(`Saving in one commit failed (${e.message}); saving the batches one at a time instead`);
+        }
+    }
     for (let i = 0; i < queue.length; i++) {
         const entry = queue[i];
         report(`Saving your decisions to GitHub: ${i + 1} of ${queue.length} (${entry.batch})…`);
@@ -1483,12 +1939,21 @@ function saveSummary(result) {
 // ---- review screen
 
 // Batches that have candidates but no feedback yet (and aren't waiting in the local upload queue).
-async function pendingBatchFiles() {
-    const [cands, fb] = await Promise.all([listDir("candidates"), listDir("feedback")]);
-    const done = new Set(fb.map(f => f.name));
+// Every page load updates the badge, so its answer is kept for a few minutes rather than asking GitHub
+// each time; the review screen always asks.
+const REVIEW_LIST_MAX_AGE_MS = 10 * 60e3;
+async function pendingBatchFiles({ fresh = false } = {}) {
     const queued = new Set(loadPendingFeedback().map(q => q.name));
-    return cands.filter(f => !done.has(f.name) && !queued.has(f.name));
+    const cached = GM_getValue("reviewPendingCache", null);
+    if (!fresh && cached && cached.repo === settings.githubRepo && Date.now() - cached.at < REVIEW_LIST_MAX_AGE_MS && Array.isArray(cached.files))
+        return cached.files.filter(f => !queued.has(f.name));
+    const listing = await listRepoDirs(["candidates", "feedback"]);
+    const done = new Set(listing.feedback.map(f => f.name));
+    const files = listing.candidates.filter(f => !done.has(f.name)).map(f => ({ name: f.name }));
+    GM_setValue("reviewPendingCache", { at: Date.now(), repo: settings.githubRepo, files });
+    return files.filter(f => !queued.has(f.name));
 }
+const forgetPendingList = () => GM_setValue("reviewPendingCache", null);
 
 async function updateReviewBadge() {
     const badge = document.querySelector("#fourfilter-review-btn");
@@ -1533,7 +1998,7 @@ async function openReview() {
     updateRetryButton();
     dlg.showModal();
     try {
-        const files = await pendingBatchFiles();
+        const files = await pendingBatchFiles({ fresh: true });
         log(`Review: ${files.length} batch(es) to load: ${files.map(f => f.name).join(", ") || "none"}`);
         const batches = await Promise.all(files.map(f => ghRequest("GET", `contents/candidates/${f.name}?ref=main`, { raw: true, timeout: 60000 })));
         reviewState.files = [];
@@ -1554,8 +2019,12 @@ async function openReview() {
             ? ` ${undecrypted} stored preview(s) couldn't be decrypted: ${settings.filterKey ? "check the passphrase" : "enter the passphrase"} in 4filter settings. Tiles whose 4chan thumbnail is gone will be blank.`
             : "";
         if (undecrypted) warn(`Review: ${undecrypted} preview(s) not decrypted`);
-        // Confident picks first, then the "not sure" ones.
-        reviewState.items.sort((a, b) => a.unsure - b.unsure);
+        // The doubtful ones first: you rejected about a quarter of the picks marked "not sure" and about
+        // 1 in 40 of the others. Within each group, lowest model score first (batches since 2026-12-25
+        // carry the score), else the batch's own order.
+        reviewState.items = reviewState.items.map((c, i) => [c, i])
+            .sort(([a, i], [b, j]) => (b.unsure ? 1 : 0) - (a.unsure ? 1 : 0) || (a.score ?? 2) - (b.score ?? 2) || i - j)
+            .map(([c]) => c);
         log(`Review: ${reviewState.items.length} candidates loaded, ${reviewState.rejected.size} rejections remembered from earlier`);
         renderReview();
     } catch (e) {
@@ -1583,31 +2052,67 @@ function showReviewHover(c) {
 }
 
 function hideReviewHover() {
+    clearTimeout(reviewHoverTimer);
     const box = document.querySelector("#fourfilter-review-hover");
     if (box) { box.style.display = "none"; box.querySelector("img").removeAttribute("src"); }
 }
 
+// Model scores this high are shown smaller. (Of the picks in the top tenth of each past batch, the
+// model's surest, you rejected 0.2%.)
+const REVIEW_SURE_SCORE = 0.98;
+let reviewHoverTimer = null;
+function reviewTileTitle(c) {
+    const why = c.model ? `The reviewer passed over this one, but the model is fairly sure (score ${Number(c.score).toFixed(2)}). `
+        : c.unsure ? "Not sure. " : "";
+    return why + "Click to " + (reviewState.rejected.has(c.id) ? "un-reject" : "reject") + `. /${c.board}/ thread ${c.thread}` +
+        (c.score != null ? ` · model score ${Number(c.score).toFixed(3)}` : "");
+}
 function renderReview() {
     const dlg = document.querySelector("#fourfilter-review-dialog");
     const grid = dlg.querySelector("#fourfilter-review-grid");
     grid.textContent = "";
-    for (const c of reviewState.items) {
+    hideReviewHover();
+    const groups = [
+        ["Not sure: look at these closely", c => c.unsure],
+        ["Picked", c => !c.unsure && !(c.score >= REVIEW_SURE_SCORE)],
+        [`Picked, the model is very sure (score ≥ ${REVIEW_SURE_SCORE})`, c => !c.unsure && c.score >= REVIEW_SURE_SCORE]
+    ].map(([label, test]) => [label, reviewState.items.filter(test)]).filter(([, items]) => items.length);
+    for (const [label, items] of groups) {
+        if (groups.length > 1) {
+            const h = document.createElement("div");
+            h.className = "fourfilter-review-group";
+            h.textContent = `${label} (${items.length})`;
+            grid.appendChild(h);
+        }
+        for (const c of items) grid.appendChild(reviewTile(c));
+    }
+    updateReviewCounts();
+}
+function reviewTile(c) {
         const tile = document.createElement("div");
-        tile.className = "fourfilter-tile" + (reviewState.rejected.has(c.id) ? " rejected" : "") + (c.unsure ? " unsure" : "");
-        tile.title = (c.unsure ? "Not sure. " : "") + "Click to " + (reviewState.rejected.has(c.id) ? "un-reject" : "reject") + `. /${c.board}/ thread ${c.thread}`;
+        tile.className = "fourfilter-tile" + (reviewState.rejected.has(c.id) ? " rejected" : "") + (c.unsure ? " unsure" : "") +
+            (!c.unsure && c.score >= REVIEW_SURE_SCORE ? " sure" : "");
+        tile.title = reviewTileTitle(c);
         const img = document.createElement("img");
         // Real 4chan thumbnail while it still exists; the stored preview otherwise.
         const fallback = c.preview || "";
         img.src = c.tim ? `https://i.4cdn.org/${c.board}/${c.tim}s.jpg` : fallback;
         img.addEventListener("error", () => { if (fallback && img.src !== fallback) img.src = fallback; }, { once: true });
+        img.loading = "lazy";
         tile.appendChild(img);
-        tile.addEventListener("mouseenter", () => showReviewHover(c));
+        tile.addEventListener("mouseenter", () => { clearTimeout(reviewHoverTimer); reviewHoverTimer = setTimeout(() => showReviewHover(c), 150); });
         tile.addEventListener("mouseleave", hideReviewHover);
         if (c.unsure) {
             const q = document.createElement("span");
             q.className = "fourfilter-q";
             q.textContent = "?";
             tile.appendChild(q);
+        }
+        if (c.model) {
+            const m = document.createElement("span");
+            m.className = "fourfilter-m";
+            m.textContent = "model";
+            tile.appendChild(m);
         }
         const link = document.createElement("a");
         link.className = "fourfilter-link";
@@ -1621,10 +2126,14 @@ function renderReview() {
         tile.addEventListener("click", () => {
             if (reviewState.rejected.has(c.id)) reviewState.rejected.delete(c.id); else reviewState.rejected.add(c.id);
             GM_setValue("reviewRejected", [...reviewState.rejected]);
-            renderReview();
+            tile.classList.toggle("rejected", reviewState.rejected.has(c.id));
+            tile.title = reviewTileTitle(c);
+            updateReviewCounts();
         });
-        grid.appendChild(tile);
-    }
+        return tile;
+}
+function updateReviewCounts() {
+    const dlg = document.querySelector("#fourfilter-review-dialog");
     const total = reviewState.items.length;
     const rej = reviewState.items.filter(c => reviewState.rejected.has(c.id)).length;
     const unsure = reviewState.items.filter(c => c.unsure).length;
@@ -1654,29 +2163,29 @@ async function acceptAllRemaining() {
         log(`Accept clicked: ${accepted.length} accepted, ${rejected.length} rejected, across ${reviewState.files.length} batch(es)`);
         setReviewStatus("Adding hashes to your filter list…");
 
-        // 1. Add accepted hashes locally (this is what actually filters).
-        // Skip anything within your Hamming distance of a hash you already have (including ones
-        // accepted a moment ago in this same batch), so the list never fills up with near-duplicates.
-        filteredImageHashes = GM_getValue("filteredImageHashes", []);
-        rebuildHashBinaries();
-        const before = filteredImageHashes.length;
+        // 1. Add accepted hashes locally (this is what actually filters). Every one is kept, even when a
+        // near-copy is already listed: the collector counts them all as known, so a hash dropped here
+        // would leave its neighbourhood neither hidden nor sent for review. The index keeps a larger
+        // list cheap.
+        filteredImageHashes = readStoredList();
+        const have = new Set(filteredImageHashes), before = filteredImageHashes.length;
         let covered = 0;
         for (const c of accepted) {
-            if (findHashMatch(c.hash)) { covered++; continue; }
-            filteredImageHashes.push(c.hash);
-            appendHashBinary(c.hash, filteredImageHashes.length - 1);
+            const h = typeof c.hash === "string" ? c.hash.trim().toLowerCase() : "";
+            if (!HASH_RE.test(h) || have.has(h)) { covered++; continue; }
+            have.add(h);
+            filteredImageHashes.push(h);
         }
         GM_setValue("filteredImageHashes", filteredImageHashes);
-        const textbox = document.querySelector("#fourfilter-hashes-textbox");
-        if (textbox) textbox.value = filteredImageHashes.join(",");
+        rebuildHashBinaries();
         const added = filteredImageHashes.length - before;
-        log(`Step 1: added ${added} hashes (list now ${filteredImageHashes.length}), ${covered} already covered (${since()})`);
+        log(`Step 1: added ${added} hashes (list now ${filteredImageHashes.length}), ${covered} already listed (${since()})`);
 
         // 2. Hide matching images already on this page.
         let hidden = 0;
         document.querySelectorAll("img[data-fourfilter-ahash]").forEach(img => {
             const post = getPostFromImg(img);
-            if (post && findHashMatch(img.getAttribute("data-fourfilter-ahash"))) { hidePost(null, post, false); hidden++; }
+            if (post && !isPostHidden(post) && !isUnfiltered(imageKey(img)) && findHashMatch(img.getAttribute("data-fourfilter-ahash"))) { hidePost(null, post, false); hidden++; }
         });
         log(`Step 2: hid ${hidden} posts on this page (${since()})`);
 
@@ -1706,7 +2215,7 @@ async function acceptAllRemaining() {
         reviewState.files = [];
         renderReview();
 
-        summary = `Added ${added} hashes` + (covered ? `, skipped ${covered} already within distance ${settings.hammingDistance} of your list` : "") + ` (${hidden} posts on this page hidden).`;
+        summary = `Added ${added} hashes` + (covered ? ` (${covered} were already on your list)` : "") + ` (${hidden} posts on this page hidden).`;
         setReviewStatus(`${summary} Saving your decisions to GitHub…`);
         updateRetryButton();
         const result = await flushPendingFeedback(msg => setReviewStatus(`${summary} ${msg}`));
@@ -1772,15 +2281,22 @@ function buildReviewUI() {
     }
 }
 
-function update4chanXFilter(newHashes) {
-    if (!newHashes) return;
-    if (!Array.isArray(newHashes)) newHashes = [newHashes];
+// MD5s sent to 4chan X's filter before: not sent again, so its settings aren't opened (a visible flicker)
+// on every page with a match that 4chan X hadn't hidden yet when 4filter looked. Each added line carries
+// a timestamp, so the old de-duplication of whole lines never caught a repeat.
+function update4chanXFilter(md5s) {
+    if (!md5s) return;
+    if (!Array.isArray(md5s)) md5s = [md5s];
+    const sent = storedSet("sentTo4chanX");
+    md5s = [...new Set(md5s.filter(m => m && !sent.has(m)))];
+    if (md5s.length === 0) return;
     const timestamp = new Date().toISOString().slice(0, 19).replace("T", " ");
-    newHashes = newHashes.filter(Boolean).map(e =>
-        `/${e}/${settings.addTo4chanXFilterNoStub ? ";stub:no;" : ""} # Auto-filtered ${timestamp}`
-    );
-    if (newHashes.length === 0) return;
-    edit4chanXFilter(lines => [...new Set(lines.concat(newHashes))]);
+    updateStoredList("sentTo4chanX", l => l.concat(md5s.filter(m => !l.includes(m))).slice(-20000));
+    edit4chanXFilter(lines => {
+        const add = md5s.filter(m => !lines.some(l => l.includes(`/${m}/`)))
+            .map(m => `/${m}/${settings.addTo4chanXFilterNoStub ? ";stub:no;" : ""} # Auto-filtered ${timestamp}`);
+        return add.length ? lines.concat(add) : lines;
+    });
 }
 
 function remove4chanXFilter(md5s) {
@@ -1788,7 +2304,8 @@ function remove4chanXFilter(md5s) {
     if (!Array.isArray(md5s)) md5s = [md5s];
     md5s = md5s.filter(Boolean);
     if (md5s.length === 0) return;
-    edit4chanXFilter(lines => lines.filter(line => !md5s.some(m => line.includes(m))));
+    updateStoredList("sentTo4chanX", l => l.filter(m => !md5s.includes(m)));
+    edit4chanXFilter(lines => lines.filter(line => !md5s.some(m => line.includes(`/${m}/`))));
 }
 
 // Mirror a 16x16 hash: each 32-bit word holds two 16-pixel rows; reverse the bits of each row.
@@ -1810,8 +2327,10 @@ let hashCtx = null;
 
 async function getImageHash(url) {
     if (!url) return null;
-    return new Promise((resolve) => {
+    return new Promise((resolve0) => {
         let img = new Image();
+        const timer = setTimeout(() => { img.src = ""; resolve0(null); }, 15000);
+        const resolve = v => { clearTimeout(timer); resolve0(v); };
         img.crossOrigin = "Anonymous";
         img.onload = () => {
             try {
@@ -1850,9 +2369,14 @@ async function getImageHash(url) {
 }
 
 function hexToWords(hex) {
-    if (!hex || !/^[0-9a-f]+$/i.test(hex) || hex.length % 8) return null;
+    if (typeof hex !== "string" || !hex.length || hex.length % 8) return null;
     const w = new Uint32Array(hex.length / 8);
-    for (let i = 0; i < w.length; i++) w[i] = parseInt(hex.substr(i * 8, 8), 16) >>> 0;
+    for (let i = 0; i < hex.length; i++) {
+        const c = hex.charCodeAt(i);
+        const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+        if (v < 0) return null;
+        w[i >> 3] = ((w[i >> 3] << 4) | v) >>> 0;
+    }
     return w;
 }
 

@@ -15,8 +15,12 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
   the browser by the collector's image model (mobileclip_s0, via onnxruntime-web, vendored in
   `userscript/vendor/`) and a small classifier `model/live_export.py` trains on every label and
   publishes as `live/model.json` on the data branch. It blurs, or hides, what it thinks is pepe/wojak;
-  your ✓/✗ on its calls are saved as `feedback/live-<day>.json` (embeddings, no images) and train it.
-  `tools/live_test/` runs it end to end in Chromium with stand-ins for 4chan, GitHub and the models.
+  your ✓/✗ on its calls are saved as `feedback/live-<day>.json` (embeddings, no images, the day but not
+  the time) and train it. The image model runs in a background worker when the page allows one (else on
+  the page), only when an image needs judging, and is unloaded after two idle minutes; downloaded files
+  are checked against their SHA-256; images judged before are re-scored from cached embeddings when the
+  classifier changes. `tools/live_test/` runs it end to end in Chromium with stand-ins for 4chan, GitHub
+  and the models, and also tests the review screen.
 
 ## Encryption
 

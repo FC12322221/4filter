@@ -5,7 +5,7 @@ image (Pillow preprocessing + onnxruntime, i.e. exactly what the server does).
 
     python3 tools/live_test/make_fixture.py <out dir>
 """
-import base64, json, os, sys
+import base64, hashlib, json, os, sys
 import numpy as np
 from PIL import Image, ImageDraw
 import onnx, onnxruntime as ort
@@ -66,10 +66,30 @@ for k in range(2):
 p = np.mean(P, axis=0)
 order = np.sort(p)
 blur, hide = float((order[3] + order[4]) / 2), float((order[8] + order[9]) / 2)  # 8 blurred or more, 3 hidden
+enc_bytes = open(os.path.join(out, 'encoder.onnx'), 'rb').read()
 doc = {'format': 1, 'fingerprint': 'test', 'version': 'test0001', 'trainedAt': '2026-12-25T00:00:00Z',
        'encoder': {'name': 'mobileclip_s0', 'url': 'https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model.onnx',
-                   'input': 'pixel_values', 'output': 'image_embeds', 'size': 256, 'mean': None, 'std': None},
+                   'input': 'pixel_values', 'output': 'image_embeds', 'size': 256, 'mean': None, 'std': None,
+                   'sha256': hashlib.sha256(enc_bytes).hexdigest(), 'bytes': len(enc_bytes)},
        'labels': {'rows': 123, 'positives': 45, 'live': 0}, 'thresholds': {'hide': hide, 'blur': blur}, 'nets': nets}
 json.dump(doc, open(os.path.join(out, 'model.json'), 'w'))
-json.dump({'scores': [float(v) for v in p], 'blur': blur, 'hide': hide, 'embeddings': E.tolist()}, open(os.path.join(out, 'expected.json'), 'w'))
+
+# A retrained classifier (same image model, other weights): the browser should re-score cached
+# embeddings with it rather than run the image model again. Scores from the int8 embeddings it caches.
+def q8(v):
+    s = 127 / (np.abs(v).max() or 1); q = np.round(v * s).astype(np.int8).astype(np.float32) / s
+    return q / (np.linalg.norm(q) or 1)
+Eq = np.stack([q8(v) for v in E])
+nets2, P2 = [], []
+for k in range(2):
+    w1 = (rng.standard_normal((512, 8)) * 2).astype(np.float16).astype(np.float32)
+    b1 = (rng.standard_normal(8) * 0.1).astype(np.float16).astype(np.float32)
+    w2 = (rng.standard_normal(8) * 3).astype(np.float16).astype(np.float32)
+    z = np.maximum(Eq @ w1 + b1, 0) @ w2
+    nets2.append({'w1': f16(w1), 'b1': f16(b1), 'w2': f16(w2), 'b2': 0.0}); P2.append(1 / (1 + np.exp(-z)))
+p2 = np.mean(P2, axis=0)
+doc2 = dict(doc, version='test0002', fingerprint='test2', nets=nets2)
+json.dump(doc2, open(os.path.join(out, 'model2.json'), 'w'))
+json.dump({'scores': [float(v) for v in p], 'blur': blur, 'hide': hide, 'embeddings': E.tolist(), 'scores2': [float(v) for v in p2]},
+          open(os.path.join(out, 'expected.json'), 'w'))
 print(f'fixture in {out}: {N} images, blur >= {blur:.3f}, hide >= {hide:.3f}, scores {np.round(p, 3).tolist()}')
