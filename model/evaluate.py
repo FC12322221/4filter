@@ -6,6 +6,12 @@ Uses the labelled rows in state/training.jsonl (reviewer labels, overridden by t
 restricted to rows that every compared model has an embedding for, so all models are judged on the
 same images. For each model: 5-fold cross-validated AUC, and at several "must still catch" levels,
 what share of non-matches would be cleared without review (higher = less review work).
+
+"forward" repeats that the way the model is actually used: each of the last FORWARD_DAYS days with
+labels is scored by a classifier trained only on the days before it (the day is in the row's batch id),
+so no later image leaks into training. Cross-validation mixes days, which flatters a model that has
+merely seen near-copies of the test images. (The threshold for each catch level is still taken from
+the scored days' own positives, so this measures how well future images are ranked.)
 """
 import json
 import os
@@ -25,6 +31,36 @@ def cross_val_scores(X, y, clf_name='logreg'):
         clf = make_classifier(clf_name).fit(X[train], y[train])
         scores[test] = clf.predict_proba(X[test])[:, 1]
     return scores
+
+
+FORWARD_DAYS = 5
+
+
+def row_day(r):
+    d = str(r.get('id', ''))[:8]
+    return d if d.isdigit() else '00000000'  # no date (starter labels): always training data
+
+
+def forward_scores(X, y, days, clf_name='logreg', last=FORWARD_DAYS):
+    """Scores and labels of the last `last` days, each from a classifier fit on the days before it."""
+    out_s, out_y, used = [], [], []
+    for d in sorted(set(days) - {'00000000'})[-last:]:
+        tr, te = days < d, days == d
+        if tr.sum() < 100 or not (20 <= y[tr].sum() <= tr.sum() - 20) or len(set(y[te])) < 2:
+            continue
+        clf = make_classifier(clf_name).fit(X[tr], y[tr])
+        out_s.append(clf.predict_proba(X[te])[:, 1]); out_y.append(y[te]); used.append(d)
+    if not out_s:
+        return None
+    return np.concatenate(out_s), np.concatenate(out_y), used
+
+
+def forward_summary(X, y, days, clf_name='logreg'):
+    r = forward_scores(X, y, days, clf_name)
+    if r is None:
+        return {'note': 'not enough days with labels yet'}
+    scores, yy, used = r
+    return {**summarize(scores, yy), 'days': used, 'rows': int(len(yy))}
 
 
 def summarize(scores, y):
@@ -61,22 +97,26 @@ def main(root, data_dir, out_path):
               'comparedRows': len(common), 'positives': int(y.sum()), 'negatives': int((y == 0).sum()),
               'msPerImage': timing, 'models': {}}
     if len(common) >= 100 and 20 <= y.sum() <= len(y) - 20:
+        days = np.array([row_day(r) for r, _ in common])
         for m in usable:
             X = np.stack([row_vector(r, m) for r, _ in common])
-            report['models'][m] = summarize(cross_val_scores(X, y), y)
+            report['models'][m] = {**summarize(cross_val_scores(X, y), y), 'forward': forward_summary(X, y, days)}
     else:
         report['note'] = 'not enough rows labelled by every model yet'
 
     # Classifiers, on the sorting model's embeddings over all of its labelled rows.
-    own = [(row_vector(r, first), l) for r, l in rows]
-    own = [(v, l) for v, l in own if v is not None]
-    yc = np.array([l for _, l in own], dtype=int)
+    own = [(row_vector(r, first), l, row_day(r)) for r, l in rows]
+    own = [(v, l, d) for v, l, d in own if v is not None]
+    yc = np.array([l for _, l, _ in own], dtype=int)
+    dc = np.array([d for _, _, d in own])
     report['classifiers'] = {'current': cfg.get('classifier', 'logreg'), 'rows': len(own), 'results': {}}
     if len(own) >= 100 and 20 <= yc.sum() <= len(yc) - 20:
-        Xc = np.stack([v for v, _ in own])
-        for name in CLASSIFIERS:
+        Xc = np.stack([v for v, _, _ in own])
+        names = [n for n in os.environ.get('EVAL_CLASSIFIERS', ','.join(CLASSIFIERS)).split(',') if n in CLASSIFIERS]
+        for name in names:
             try:
-                report['classifiers']['results'][name] = summarize(cross_val_scores(Xc, yc, name), yc)
+                report['classifiers']['results'][name] = {**summarize(cross_val_scores(Xc, yc, name), yc),
+                                                          'forward': forward_summary(Xc, yc, dc, name)}
             except Exception as e:
                 report['classifiers']['results'][name] = {'error': str(e)[:200]}
     print(json.dumps(report, indent=1))
