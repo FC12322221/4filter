@@ -19,7 +19,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { firefox, chromium } from 'playwright';
-import { encryptBuf, encryptStr, encryptPreview } from './lib/secret.mjs';
+import { encryptBuf, encryptStr, encryptPreview, decryptStr } from './lib/secret.mjs';
+import { hexDistance } from './lib/hash2.mjs';
+// The candidate new hash (lib/hash2.mjs), run in the page next to the old one: measured, not used yet.
+const HASH2_SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'lib', 'hash2.mjs'), 'utf8').replace(/^export /gm, '');
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -106,7 +109,7 @@ function loadHashes(file) {
 }
 // Your review decisions (feedback/<batch>.json, written by the userscript's review screen).
 function loadDecisions() {
-    const accepted = [], rejected = [], pending = [];
+    const accepted = [], rejected = [], pending = [], acceptedCands = [];
     const md5s = new Set(); // files already decided or awaiting a decision: exact reposts need no download
     const fbDir = path.join(ROOT, 'feedback'), cDir = path.join(ROOT, 'candidates');
     const decidedFiles = new Set(fs.existsSync(fbDir) ? fs.readdirSync(fbDir).filter(n => n.endsWith('.json')) : []);
@@ -120,7 +123,7 @@ function loadDecisions() {
         const cands = readJson(path.join(cDir, f), null);
         if (!fb || !cands) continue;
         const byId = new Map(cands.candidates.map(c => [c.id, c]));
-        for (const id of fb.accepted || []) { const c = byId.get(id); if (c) { accepted.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
+        for (const id of fb.accepted || []) { const c = byId.get(id); if (c) { accepted.push(c.hash); acceptedCands.push(c); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
         // Rejections judged from unreadable previews aren't used to suppress anything.
         if (!fb.ignoreRejections) for (const r of fb.rejected || []) { const c = byId.get(r.id); if (c) { rejected.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); } }
     }
@@ -134,7 +137,7 @@ function loadDecisions() {
     const list = [...new Set([...loadHashes(path.join(ROOT, 'data', 'filters.txt')), ...accepted, ...browserYes])]
         .filter(h => /^[0-9a-f]{64}$/.test(h) && browser.byHash.get(h) !== 0);
     return {
-        accepted, pending, md5s, list, browserYes, browserNo, examples: browser.examples,
+        accepted, pending, md5s, list, browserYes, browserNo, examples: browser.examples, acceptedCands,
         rejected: [...rejected.filter(h => browser.byHash.get(h) !== 1), ...browserNo],
     };
 }
@@ -197,6 +200,16 @@ function matchesList(w, list, limit = CONFIG.hammingDistance) {
 // "Already filtered": within knownDistance if set, else hammingDistance. It should equal the
 // userscript's Hamming distance setting (15), since anything within that is hidden in the browser.
 const matchesKnown = w => matchesList(w, knownWords, CONFIG.knownDistance ?? CONFIG.hammingDistance);
+// The list entry an image matched (nearest), for the new-hash measurement.
+function knownEntry(w) {
+    const wf = flipWords(w);
+    let best = null;
+    for (let i = 0; i < knownWords.length; i++) {
+        const d = Math.min(distance(w, knownWords[i], 64), distance(wf, knownWords[i], 64));
+        if (!best || d < best.d) best = { entry: knownHashes[i], d };
+    }
+    return best;
+}
 // Near-blank hashes (mostly white or mostly dark images) and the looser distance would let one rejected
 // screenshot skip unrelated white-background drawings; same rules as the passed-over list below.
 let rejectedInformative = null;
@@ -454,7 +467,24 @@ window.hashAndPreview = async function (dataUrl, previewSize) {
     // WebP: about a fifth smaller than JPEG at the same setting (measured on 300 stored previews).
     let preview = p.toDataURL('image/webp', 0.7);
     if (!preview.startsWith('data:image/webp')) preview = p.toDataURL('image/jpeg', 0.7); // no WebP encoder here
-    return { hash, preview };
+    // The new hash, from the thumbnail's own pixels, and from its preview (to measure how far apart those are).
+    const f = document.createElement('canvas');
+    f.width = img.naturalWidth; f.height = img.naturalHeight;
+    const fctx = f.getContext('2d', { willReadFrequently: true });
+    fctx.drawImage(img, 0, 0);
+    const h2 = hash2(fctx.getImageData(0, 0, f.width, f.height).data, f.width, f.height);
+    const h2p = hash2(p.getContext('2d').getImageData(0, 0, p.width, p.height).data, p.width, p.height);
+    return { hash, preview, h2: h2.hash, h2m: h2.mirror, q2: h2.quality, h2p: h2p.hash };
+};
+window.hash2Of = async function (dataUrl) {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const f = document.createElement('canvas');
+    f.width = img.naturalWidth; f.height = img.naturalHeight;
+    const ctx = f.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    return hash2(ctx.getImageData(0, 0, f.width, f.height).data, f.width, f.height);
 };
 
 window.drawSheet = async function (tiles, opts) {
@@ -486,6 +516,51 @@ window.drawSheet = async function (tiles, opts) {
 };
 `;
 
+// ---- the new hash, measured for three days before anything uses it (see lib/hash2.mjs)
+// state/v2_successors.json: for each list entry that came from an image you accepted, that image's new
+// hash ("successor"), from the candidate's own thumbnail hash when it has one, else from its stored
+// preview (the same picture at 96 px). state/v2_matches.jsonl: every image the old hash filtered, with
+// the entry it matched and how far its new hash is from that entry's successor. Up to 40 of them a run
+// go to model/score.py as "probes", so the image model can say whether they're the same picture.
+const successors = readJson(statePath('v2_successors.json'), {});
+async function buildSuccessors(page) {
+    if (!process.env.FILTER_KEY) return;
+    const todo = decisions.acceptedCands.filter(c => c.hash && !successors[c.hash]);
+    let added = 0;
+    for (let i = 0; i < todo.length; i += 100) {
+        const chunk = todo.slice(i, i + 100);
+        const fromPreview = chunk.filter(c => !c.hash2 && c.preview);
+        for (const c of chunk.filter(c => c.hash2)) { successors[c.hash] = { h2: c.hash2, id: c.id, src: 'thumb' }; added++; }
+        const urls = fromPreview.map(c => { try { return decryptStr(c.preview); } catch { return null; } });
+        const res = await page.evaluate(async list => Promise.all(list.map(u => u ? window.hash2Of(u).catch(() => null) : null)), urls);
+        fromPreview.forEach((c, k) => { if (res[k]) { successors[c.hash] = { h2: res[k].hash, id: c.id, src: 'preview', q2: res[k].quality }; added++; } });
+    }
+    if (added) { writeJson(statePath('v2_successors.json'), successors); log(`new hash: ${added} successor(s) computed (${Object.keys(successors).length} in all)`); }
+}
+function measureHash2(matched, chosen) {
+    const succ = Object.entries(successors).map(([entry, s]) => ({ entry, id: s.id, h2: s.h2 }));
+    const near = (h, hm) => {
+        let best = null;
+        for (const s of succ) { const d = Math.min(hexDistance(h, s.h2), hexDistance(hm, s.h2)); if (!best || d < best.d) best = { d, e: s.entry, id: s.id }; }
+        return best;
+    };
+    const day = new Date(NOW).toISOString().slice(0, 10), lines = [], probes = [];
+    for (const { q, r, w } of matched) {
+        const k = knownEntry(w), s = successors[k.entry];
+        const d2 = s ? Math.min(hexDistance(r.res.h2, s.h2), hexDistance(r.res.h2m, s.h2)) : null;
+        lines.push(JSON.stringify({ t: day, md5: q.md5, board: q.board, tim: q.tim, entry: k.entry, d1: k.d, h2: r.res.h2, q2: r.res.q2, ...(s ? { src: s.id, d2 } : {}) }));
+        if (s && probes.length < 40) probes.push({ entry: k.entry, src: s.id, d1: k.d, d2, q2: r.res.q2, dataUrl: r.dataUrl });
+    }
+    // New images: how near each is, in the new hash, to an image you accepted (kept when within 64 of 256).
+    for (const it of chosen) if (it.h2) { const b = near(it.h2, it.h2m); if (b && b.d <= 64) it.v2 = b; }
+    if (lines.length) {
+        const file = statePath('v2_matches.jsonl');
+        const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+        fs.writeFileSync(file, old.concat(lines).slice(-30000).join('\n') + '\n');
+    }
+    return { probes };
+}
+
 async function buildBatch(page) {
     // Catalog images on priority boards always go first and are never held back by the cap;
     // everything else is most-reposted first, up to the cap.
@@ -501,6 +576,7 @@ async function buildBatch(page) {
     const trialFull = q => TRIAL.has(q.board) && (trialTaken[q.board] || 0) >= trialCap;
     const remaining = [];
     let skippedKnown = 0, skippedRejected = 0, skippedCleared = 0, failed = 0, deadSkipped = 0, retried = 0;
+    const h2Matched = []; // already filtered (old hash): logged for the new-hash measurement
 
     // A thread that has fallen off the board takes its thumbnails with it (usually within hours on
     // fast boards). Once one of its thumbnails 404s, the rest of that thread's queue is dropped
@@ -555,7 +631,11 @@ async function buildBatch(page) {
             seen.set(seenKey(q.md5), NOW);
             const st = stats[q.board];
             const w = hexToWords(r.res.hash);
-            if (matchesKnown(w)) { skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++; continue; }
+            if (matchesKnown(w)) {
+                skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++;
+                if (r.res.h2) h2Matched.push({ q, r, w });
+                continue;
+            }
             if (matchesRejected(w)) { skippedRejected++; inc(q.board, 'rejected'); if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
             if (matchesCleared(w)) { skippedCleared++; inc(q.board, 'cleared'); if (st) st.previouslyCleared = (st.previouslyCleared || 0) + 1; continue; }
             if (trialFull(q)) { trialDropped++; inc(q.board, 'trialDrop'); continue; }
@@ -563,7 +643,7 @@ async function buildBatch(page) {
             inc(q.board, 'toModel');
             if (!isCatalog(q)) capped++;
             if (TRIAL.has(q.board)) trialTaken[q.board] = (trialTaken[q.board] || 0) + 1;
-            items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl });
+            items.push({ ...q, hash: r.res.hash, preview: r.res.preview, dataUrl: r.dataUrl, h2: r.res.h2, h2m: r.res.h2m, q2: r.res.q2, h2p: r.res.h2p });
         }
     }
     // Trial boards keep no backlog: whatever of theirs wasn't taken this run is dropped, not queued.
@@ -581,6 +661,7 @@ async function buildBatch(page) {
         else reps.push({ w, item: { ...it, alsoMd5: [] } });
     }
     const chosen = reps.map(r => r.item);
+    const h2 = measureHash2(h2Matched, chosen);
 
     // Images you × or un-filtered in the browser: fetched once, not reviewed, embedded by model/score.py
     // with your answer as the label (model/learn.py). Up to 50 a run; one whose file is gone is dropped.
@@ -608,6 +689,7 @@ async function buildBatch(page) {
         fs.mkdirSync(thumbsDir, { recursive: true });
         chosen.forEach((it, i) => fs.writeFileSync(path.join(thumbsDir, `${i + 1}.jpg`), Buffer.from(it.dataUrl.split(',')[1], 'base64')));
         owner.forEach((o, i) => fs.writeFileSync(path.join(thumbsDir, `owner-${i + 1}.jpg`), Buffer.from(o.dataUrl.split(',')[1], 'base64')));
+        h2.probes.forEach((p, i) => fs.writeFileSync(path.join(thumbsDir, `probe-${i + 1}.jpg`), Buffer.from(p.dataUrl.split(',')[1], 'base64')));
     }
     const perSheet = CONFIG.cols * CONFIG.rows;
     const sheets = [];
@@ -627,7 +709,9 @@ async function buildBatch(page) {
         items: chosen.map((it, i) => ({
             n: i + 1, hash: it.hash, md5: it.md5, alsoMd5: it.alsoMd5, board: it.board, tim: it.tim, ext: it.ext,
             thread: it.thread, post: it.post, count: it.count, catalog: isCatalog(it), preview: encryptPreview(it.preview),
+            ...(it.h2 ? { h2: it.h2, q2: it.q2, h2p: it.h2p } : {}), ...(it.v2 ? { v2: it.v2 } : {}),
         })),
+        ...(thumbsDir && h2.probes.length ? { probes: h2.probes.map((p, i) => ({ i: i + 1, entry: p.entry, src: p.src, d1: p.d1, d2: p.d2, q2: p.q2 })) } : {}),
         ...(owner.length ? { owner: owner.map((o, i) => ({ i: i + 1, key: o.key, label: o.label, kind: o.kind, board: o.board, tim: o.tim })) } : {}),
     });
     return { id, count: chosen.length, sheets: sheets.length };
@@ -751,9 +835,10 @@ async function main() {
     try {
         const page = await browser.newPage();
         await page.setContent('<!doctype html><title>4filter</title>');
-        await page.addScriptTag({ content: PAGE_CODE });
+        await page.addScriptTag({ content: HASH2_SRC + '\n' + PAGE_CODE });
         phase('launchBrowser', t0);
         t0 = Date.now();
+        try { await buildSuccessors(page); } catch (e) { log(`new hash: successors failed (${e.message})`); }
         batch = await buildBatch(page);
         phase('hashAndSheets', t0);
     } finally {

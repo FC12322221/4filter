@@ -25,7 +25,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import dequantize, load_config, load_training, make_classifier, quantize, read_json  # noqa: E402
+from common import dequantize, load_config, load_training, make_classifier, quantize, read_json, row_vector, training_path  # noqa: E402
 from embed import embed, load_model  # noqa: E402
 from secret import decrypt_str, encrypt_bytes  # noqa: E402
 
@@ -255,6 +255,45 @@ def main(root, data_dir, thumbs_dir, training_branch=None):
         score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shadows)
 
 
+def hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep):
+    """The image model as referee for the new hash (collect.mjs measures it; see lib/hash2.mjs): for
+    images the old hash filtered ("probes") and new images whose new hash is near an accepted one
+    ("near"), the embedding similarity to that entry's source image (0.95 or more is almost always the
+    same picture). Appended to state/v2_eval.jsonl; nothing here affects sorting."""
+    probes = [p for p in manifest.get('probes', []) if os.path.exists(os.path.join(thumbs_dir, bid, f"probe-{p['i']}.jpg"))]
+    near = [it for it in items if it.get('v2')]
+    if not probes and not near:
+        return
+    model = cfg.get('embeddingModel', 'mobileclip_s0')
+    want = {p['src'] for p in probes} | {it['v2']['id'] for it in near}
+    src = {}
+    path = training_path(data_dir)
+    for line in open(path) if os.path.exists(path) else []:
+        rid = line[8:line.index('"', 8)] if line.startswith('{"id": "') else None
+        if rid in want:
+            v = row_vector(json.loads(line), model)
+            if v is not None:
+                src[rid] = v
+    day = time.strftime('%Y-%m-%d', time.gmtime())
+    out = []
+    if probes:
+        P = embed(session, [Image.open(os.path.join(thumbs_dir, bid, f"probe-{p['i']}.jpg")) for p in probes])
+        for p, v in zip(probes, P):
+            s = src.get(p['src'])
+            out.append({'t': day, 'kind': 'probe', 'batch': bid, 'entry': p['entry'], 'src': p['src'], 'd1': p['d1'], 'd2': p['d2'], 'q2': p['q2'],
+                        'cos': None if s is None else round(float(v @ s), 3)})
+    kept = {id(it) for it in keep}
+    for it in near:
+        s = src.get(it['v2']['id'])
+        out.append({'t': day, 'kind': 'near', 'batch': bid, 'md5': it.get('md5'), 'd2': it['v2']['d'], 'entry': it['v2']['e'], 'src': it['v2']['id'],
+                    'q2': it.get('q2'), 'score': it.get('score'), 'kept': id(it) in kept,
+                    'cos': None if s is None else round(float(E[pos_of[id(it)]] @ s), 3)})
+    with open(os.path.join(data_dir, 'state', 'v2_eval.jsonl'), 'a') as f:
+        for r in out:
+            f.write(json.dumps(r) + '\n')
+    print(f'score: new-hash check: {len(probes)} probe(s), {len(near)} near an accepted image')
+
+
 def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shadows=()):
     cfg = load_config(root)
     stats_path = os.path.join(data_dir, 'state', 'stats.json')
@@ -284,6 +323,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
     timing = stats.setdefault('_modelTiming', {})
     t = time.time()
     E = embed(session, imgs)
+    pos_of = {id(it): k for k, it in enumerate(items)}
     timing[cfg.get('embeddingModel', 'mobileclip_s0')] = round(1000 * (time.time() - t) / max(1, len(imgs)), 1)
     for it, v in zip(items, E):
         it['emb'], it['embScale'] = quantize(v)
@@ -369,6 +409,7 @@ def score_batch(root, data_dir, thumbs_dir, training_branch, bid, session, shado
                                         'owner': o.get('kind'), **({'x': o['embx']} if o.get('embx') else {})}) + '\n')
         print(f'score: {len(owner)} image(s) you decided on in the browser embedded for training')
         manifest['owner'] = [{k: v for k, v in o.items() if k not in ('emb', 'embScale', 'embx')} for o in manifest['owner']]
+    hash2_eval(data_dir, cfg, bid, manifest, items, E, pos_of, session, thumbs_dir, keep)
     for old in glob.glob(os.path.join(bdir, 'sheet-*.jpg*')):
         os.remove(old)
     keep, dups, sheets = lay_out(keep, thumbs, bdir, cfg, bid)

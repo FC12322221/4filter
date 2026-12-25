@@ -114,7 +114,7 @@ const candidate = n => {
         id: `${batch}-${n}`, hash: it.hash, md5: [it.md5, ...(it.alsoMd5 || [])],
         board: it.board, thread: it.thread, post: it.post, tim: it.tim, ext: it.ext,
         unsure: unsure.includes(n), ...(routed.includes(n) ? { model: true } : {}), ...(spotChecks.includes(n) ? { check: true } : {}),
-        ...(it.score != null ? { score: it.score } : {}),
+        ...(it.score != null ? { score: it.score } : {}), ...(it.h2 ? { hash2: it.h2 } : {}),
         preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
     };
 };

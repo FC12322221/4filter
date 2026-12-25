@@ -19,7 +19,7 @@ let failures = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++; };
 
 // ---- a copy of the repository's collector with a small test configuration
-for (const f of ['collect.mjs', 'lib/secret.mjs']) { fs.mkdirSync(path.dirname(path.join(WORK, f)), { recursive: true }); fs.copyFileSync(f === 'collect.mjs' && process.env.COLLECT_MJS ? process.env.COLLECT_MJS : path.join(REPO, f), path.join(WORK, f)); }
+for (const f of ['collect.mjs', 'lib/secret.mjs', 'lib/hash2.mjs']) { fs.mkdirSync(path.dirname(path.join(WORK, f)), { recursive: true }); fs.copyFileSync(f === 'collect.mjs' && process.env.COLLECT_MJS ? process.env.COLLECT_MJS : path.join(REPO, f), path.join(WORK, f)); }
 const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'config.json'), 'utf8'));
 Object.assign(cfg, { boards: ['est'], priorityBoards: [], trialAllWorksafe: true, trialCapPerRun: 5, excludeBoards: [], scanBudgetMinutes: 5, quietPolls: 3, quietThreshold: 5 });
 fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(cfg));
@@ -155,13 +155,22 @@ check(Array.isArray(stats.est.recentHours) && stats.est.recentHours.length === s
 // Run 6: your decisions in the browser count, and the whole list is published as lists/hashes.txt.
 const exThread = addThread('est', 3);                       // something new, so the run makes a batch
 const exTim = boards.est.threads.get(exThread)[1].tim;      // an image you × in the browser
+// The new hash: an image from run 1 goes on the list (as an accepted candidate with a preview), and an
+// exact copy of it is posted again under another MD5, so the old hash filters it and the run logs it.
+const firstBatch = batches().sort()[0], firstItem = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', firstBatch, 'manifest.json'), 'utf8')).items[0];
+const firstPost = [...boards.est.threads.values(), ...boards.trl.threads.values()].flat().find(p => p.md5 === firstItem.md5);
+boards.est.threads.get(exThread).push({ no: postNo++, resto: exThread, tim: tim++, ext: '.jpg', md5: md5Of('copy-of-first'), file: firstPost.file });
+process.env.FILTER_KEY = 'test-passphrase';
+const { encryptPreview } = await import(path.join(REPO, 'lib/secret.mjs'));
+const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(path.join(IMGDIR, `${firstPost.file}.jpg`)).toString('base64'));
 {
     const H = c => c.repeat(64);
     fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n`);
     fs.writeFileSync(path.join(WORK, 'candidates/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', candidates: [
         { id: '20261224-000000-1', hash: H('a'), md5: ['acc-1=='], board: 'est', unsure: false },
+        { id: '20261224-000000-3', hash: firstItem.hash, md5: [firstItem.md5], board: 'est', unsure: false, preview: firstPreview },
         { id: '20261224-000000-2', hash: H('b'), md5: ['rej-1=='], board: 'est', unsure: false }] }));
-    fs.writeFileSync(path.join(WORK, 'feedback/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', accepted: ['20261224-000000-1'], rejected: [{ id: '20261224-000000-2', hash: H('b') }] }));
+    fs.writeFileSync(path.join(WORK, 'feedback/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', accepted: ['20261224-000000-1', '20261224-000000-3'], rejected: [{ id: '20261224-000000-2', hash: H('b') }] }));
     fs.writeFileSync(path.join(WORK, 'feedback/live-20261224.json'), JSON.stringify({ live: true, decisions: [
         { md5: 'man-1==', hash: H('c'), label: 1, kind: 'manual', at: '2026-12-24' },        // hide button: on the list
         { md5: null, hash: H('2'), label: 0, kind: 'removehash', at: '2026-12-24' },         // a filters.txt hash taken off
@@ -175,7 +184,7 @@ const exTim = boards.est.threads.get(exThread)[1].tim;      // an image you × i
     const out = await run('6', { THUMBS_DIR: path.join(WORK, 'thumbs') });
     const listFile = path.join(DATA, 'lists/hashes.txt');
     const got = fs.existsSync(listFile) ? fs.readFileSync(listFile, 'utf8') : null;
-    const want = [H('1'), H('a'), H('b'), H('c'), H('f')].sort().join('\n') + '\n';
+    const want = [H('1'), H('a'), H('b'), H('c'), H('f'), firstItem.hash].sort().join('\n') + '\n';
     check(got === want, `lists/hashes.txt = filters.txt + accepted + browser "filter it", minus "don't" and undone (${got === null ? 'missing' : got.split('\n').filter(Boolean).length + ' hashes'})`);
     check(/3 filtered in the browser/.test(out) && /\(3 in the browser\)/.test(out), 'the run counts the browser decisions (3 filter it, 3 don\'t)');
     const st = JSON.parse(fs.readFileSync(path.join(DATA, 'state/owner_examples.json'), 'utf8'));
@@ -183,6 +192,14 @@ const exTim = boards.est.threads.get(exThread)[1].tim;      // an image you × i
     const thumb = path.join(WORK, 'thumbs', newest, 'owner-1.jpg');
     check(st['thumb-yes=='] === 'fetched' && st['thumb-gone=='] === 'gone' && man.owner?.length === 1 && man.owner[0].key === 'thumb-yes==' && man.owner[0].label === 1 && fs.existsSync(thumb),
         'the image you × was fetched for training (in the batch, not for review), the one 4chan no longer has was dropped');
+    const succ = JSON.parse(fs.readFileSync(path.join(DATA, 'state/v2_successors.json'), 'utf8'))[firstItem.hash];
+    const items = man.items, hex = /^[0-9a-f]{64}$/;
+    check(!!succ && succ.src === 'preview' && hex.test(succ.h2) && items.every(i => hex.test(i.h2) && hex.test(i.h2p) && Number.isInteger(i.q2)),
+        `new hash: every new image has one (and its preview's); the accepted image got a successor from its preview (${succ && succ.h2.slice(0, 12)}…)`);
+    const matches = fs.readFileSync(path.join(DATA, 'state/v2_matches.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const m = matches.find(x => x.md5 === md5Of('copy-of-first'));
+    check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && man.probes?.some(p => p.entry === firstItem.hash),
+        `the copy filtered by the old hash is logged with its entry; new-hash distance to the successor ${m && m.d2} (taken from a 96-px preview), and it's a probe for the model`);
     await run('7');
     check(fs.readFileSync(listFile, 'utf8') === want, 'a second run writes the same list, byte for byte');
 }
