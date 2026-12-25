@@ -29,6 +29,7 @@
   "label": 18,
   "previewSize": 96,
   "previewRetentionDays": 30,
+  "prunePreviews": false,
   "seenRetentionDays": 60,
   "queueRetentionDays": 7,
   "userAgent": "4filter/0.1 (personal image-filter list; polls read-only API at 1 req/s)",

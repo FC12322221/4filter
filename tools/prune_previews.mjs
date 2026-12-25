@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 const DAYS = CONFIG.previewRetentionDays ?? 30;
+// Paused while the previews are the only copy of the exact images behind the accepted hashes (needed to
+// give those hashes a successor in a new hash system without asking the owner about each one).
+if (CONFIG.prunePreviews === false) { console.log('pruning paused: prunePreviews is false in config.json'); process.exit(0); }
 const dry = process.argv.includes('--dry-run');
 const cutoff = new Date(Date.now() - DAYS * 86400e3).toISOString().slice(0, 10).replace(/-/g, '');
 const cDir = path.join(ROOT, 'candidates'), fDir = path.join(ROOT, 'feedback');
