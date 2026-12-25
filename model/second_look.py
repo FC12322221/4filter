@@ -11,6 +11,8 @@ Listed:
 - tiles passed over (neither flagged nor unsure) that resemble an image the owner approved
   (similarity >= 0.85, and closer to it than to anything he rejected) or that the model scored >= 0.8. On the 10 batches of 2026-12-24 this listed
   17 of 568 tiles, and about 8 of them turned out to be pepes/wojaks the first pass had missed.
+The owner's decisions include his ✓/✗ on the userscript's live-model calls (feedback/live-*.json,
+compared in mobileclip_s0 terms; those have no preview, so their cell stays empty).
 Flagged tiles that merely resemble a rejection are not listed: tested on the owner's decisions from
 12-21 to 12-23, that rule caught none of his later rejections (they are one-offs; his approvals
 outnumber them 25 to 1).
@@ -55,6 +57,13 @@ def owner_set(root, data_dir, model):
                 ids.append(r['id'])
                 vecs.append(v)
                 labels.append(decided[r['id']])
+    # His ✓/✗ on the userscript's live-model calls (mobileclip_s0 embeddings, no preview).
+    if model == 'mobileclip_s0':
+        from live_export import live_decisions
+        for k, v, lab in live_decisions(root):
+            ids.append(k)
+            vecs.append(v)
+            labels.append(lab)
     if not ids:
         return [], np.zeros((0, 512), np.float32), np.zeros(0, int)
     return ids, np.stack(vecs), np.array(labels)
@@ -72,6 +81,8 @@ class Previews:
         self.root, self.cache = root, {}
 
     def get(self, cid):
+        if cid.startswith('live-'):
+            return None  # judged in the browser: no stored preview
         bid = '-'.join(cid.split('-')[:2])
         if bid not in self.cache:
             self.cache[bid] = {}
