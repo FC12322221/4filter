@@ -1,0 +1,100 @@
+{
+ "batch": "20261225-030238",
+ "reviewed": 66,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  24,
+  25,
+  28,
+  29,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  45,
+  46,
+  49,
+  50,
+  51,
+  55,
+  58,
+  59,
+  60,
+  61
+ ],
+ "unsure": [
+  23,
+  44,
+  48,
+  52,
+  53,
+  54
+ ],
+ "reviewedAt": "2026-12-25T11:41:06.455Z",
+ "audits": 9,
+ "auditFlagged": 0,
+ "flaggedNearKnown": 4,
+ "dupAnswers": [
+  {
+   "n": 27,
+   "layout": "normal",
+   "answer": "flagged",
+   "of": 60,
+   "ofLayout": "dense",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 35,
+   "layout": "dense",
+   "answer": "flagged",
+   "of": 1,
+   "ofLayout": "normal",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 47,
+   "layout": "dense",
+   "answer": "flagged",
+   "of": 16,
+   "ofLayout": "normal",
+   "ofAnswer": "flagged"
+  },
+  {
+   "n": 57,
+   "layout": "dense",
+   "answer": "flagged",
+   "of": 21,
+   "ofLayout": "normal",
+   "ofAnswer": "flagged"
+  }
+ ],
+ "secondLook": {
+  "listed": [],
+  "changed": []
+ }
+}
