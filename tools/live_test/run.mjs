@@ -166,6 +166,17 @@ check(gap < 2e-3, `browser scores equal Python's (largest difference ${gap.toExp
 const wantBlur = expected.scores.map(p => p >= expected.blur);
 check(got.every((g, i) => g.blurred === wantBlur[i]), `blurred exactly the ${wantBlur.filter(Boolean).length} images scoring >= blur (${expected.blur.toFixed(3)})`);
 check(await page.evaluate(() => document.querySelectorAll('.fourfilter-live-badge').length) === wantBlur.filter(Boolean).length, 'a ✓/✗ badge on each blurred image');
+{
+    const sel = `#pc${1000 + wantBlur.indexOf(true)} img`;
+    const filt = () => page.evaluate(s => getComputedStyle(document.querySelector(s)).filter, sel);
+    await page.hover(sel); await page.waitForTimeout(150);
+    const early = await filt();
+    await page.waitForTimeout(600);
+    const rested = await filt();
+    await page.mouse.move(0, 0); await page.waitForTimeout(300);
+    const left = await filt();
+    check(early !== 'none' && rested === 'none' && left !== 'none', `a blurred image shows itself while the pointer rests on it, and blurs again after (${early} → ${rested} → ${left})`);
+}
 const blurredIdx = wantBlur.map((b, i) => b ? i : -1).filter(i => i >= 0);
 const okIdx = blurredIdx[0], noIdx = blurredIdx[1];
 await page.click(`#pc${1000 + okIdx} .fourfilter-live-badge .ok`);
@@ -320,7 +331,7 @@ check(r4.okHidden && r4.others === 1, 'live model off: the hash list still hides
     const order = await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile')].map(t => ({ title: t.title, sure: t.classList.contains('sure'), model: !!t.querySelector('.fourfilter-m') })));
     const ids = await pg.evaluate(() => reviewState.items.map(c => c.id.slice(-4)));
     check(ids.join() === '01-3,01-4,02-2,01-2,02-1,01-1', `doubtful first, then lowest score first (${ids.join(' ')})`);
-    check(order.filter(o => o.sure).length === 2 && order[1].model && order.filter(o => o.model).length === 1, 'very sure picks shown small; the model\'s own pick is labelled');
+    check(order[1].model && order.filter(o => o.model).length === 1, 'the model\'s own pick is labelled');
     const same = await pg.evaluate(() => { const t = document.querySelectorAll('.fourfilter-tile')[2]; t.click(); return t === document.querySelectorAll('.fourfilter-tile')[2] && t.classList.contains('rejected'); });
     check(same, 'a click marks that tile rejected without rebuilding the grid');
     await pg.evaluate(() => acceptAllRemaining());

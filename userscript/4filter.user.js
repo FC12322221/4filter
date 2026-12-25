@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.4.0
+// @version      2.4.1
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -240,9 +240,6 @@ function main() {
         .fourfilter-tile.rejected img { opacity: 0.25; }
         .fourfilter-tile.rejected::after { content: "✕"; position: absolute; color: #f44; font-size: 72px; font-weight: bold; pointer-events: none; }
         .fourfilter-q { position: absolute; top: 1px; left: 3px; color: #fc3; font-weight: bold; text-shadow: 0 0 2px #000; }
-        .fourfilter-tile.sure { width: 96px; height: 96px; }
-        .fourfilter-tile.sure img { width: 92px; height: 92px; }
-        .fourfilter-tile.sure.rejected::after { font-size: 48px; }
         .fourfilter-m { position: absolute; top: 1px; right: 3px; color: #9cf; font-size: 11px; font-weight: bold; text-shadow: 0 0 2px #000; }
         .fourfilter-review-group { flex-basis: 100%; color: #aaa; font-size: 12px; margin: 4px 0 0 2px; }
         .fourfilter-link { position: absolute; bottom: 1px; right: 3px; color: #8cf; text-decoration: none; text-shadow: 0 0 2px #000; }
@@ -279,7 +276,8 @@ function main() {
         #fourfilter-panel-hover img { display: block; max-width: calc(100vw - 400px); max-height: 85vh; object-fit: contain; }
         #fourfilter-new-filter-panel .item .info { flex: 1; word-break: break-all; }
         #fourfilter-new-filter-panel .item button { margin-top: 4px; margin-right: 4px; }
-        img.fourfilter-live-blurred { filter: blur(14px) grayscale(0.7); opacity: 0.6; }
+        img.fourfilter-live-blurred { filter: blur(14px) grayscale(0.7); opacity: 0.6; transition: filter 0.1s, opacity 0.1s; }
+        img.fourfilter-live-blurred:hover { filter: none; opacity: 1; transition: filter 0.1s 0.4s, opacity 0.1s 0.4s; }
         .fourfilter-live-badge { margin-left: 0.3em; font-size: 11px; color: #c90; user-select: none; }
         .fourfilter-live-badge a { text-decoration: none; padding: 0 0.15em; }
         #fourfilter-live-status { color: #888; }
@@ -1424,7 +1422,7 @@ function liveBlur(img, post, p) {
     img.classList.add("fourfilter-live-blurred");
     const badge = document.createElement("span");
     badge.className = "fourfilter-live-badge";
-    badge.title = `4filter live model: ${Math.round(100 * p)}% likely pepe/wojak. ✓ filters it (and teaches the model it was right), ✗ shows it (and teaches it that it wasn't).`;
+    badge.title = `4filter live model: ${Math.round(100 * p)}% likely pepe/wojak. Rest the pointer on the blurred image to see it. ✓ filters it (and teaches the model it was right), ✗ shows it (and teaches it that it wasn't).`;
     badge.innerHTML = `${Math.round(100 * p)}% <a class="ok" href="#" title="Right: filter it">✓</a> <a class="no" href="#" title="Wrong: show it">✗</a>`;
     const anchor = post.querySelector("div.catalog-stats") || post.querySelector("span.postNum.desktop") || post.querySelector("div.meta") || img.parentElement;
     anchor.insertAdjacentElement("afterend", badge);
@@ -2154,9 +2152,6 @@ function hideReviewHover() {
     if (box) { box.style.display = "none"; box.querySelector("img").removeAttribute("src"); }
 }
 
-// Model scores this high are shown smaller. (Of the picks in the top tenth of each past batch, the
-// model's surest, you rejected 0.2%.)
-const REVIEW_SURE_SCORE = 0.98;
 let reviewHoverTimer = null;
 function reviewTileTitle(c) {
     const why = c.model ? `The reviewer passed over this one, but the model is fairly sure (score ${Number(c.score).toFixed(2)}). `
@@ -2171,8 +2166,7 @@ function renderReview() {
     hideReviewHover();
     const groups = [
         ["Not sure: look at these closely", c => c.unsure],
-        ["Picked", c => !c.unsure && !(c.score >= REVIEW_SURE_SCORE)],
-        [`Picked, the model is very sure (score ≥ ${REVIEW_SURE_SCORE})`, c => !c.unsure && c.score >= REVIEW_SURE_SCORE]
+        ["Picked", c => !c.unsure]
     ].map(([label, test]) => [label, reviewState.items.filter(test)]).filter(([, items]) => items.length);
     for (const [label, items] of groups) {
         if (groups.length > 1) {
@@ -2187,8 +2181,7 @@ function renderReview() {
 }
 function reviewTile(c) {
         const tile = document.createElement("div");
-        tile.className = "fourfilter-tile" + (reviewState.rejected.has(c.id) ? " rejected" : "") + (c.unsure ? " unsure" : "") +
-            (!c.unsure && c.score >= REVIEW_SURE_SCORE ? " sure" : "");
+        tile.className = "fourfilter-tile" + (reviewState.rejected.has(c.id) ? " rejected" : "") + (c.unsure ? " unsure" : "");
         tile.title = reviewTileTitle(c);
         const img = document.createElement("img");
         // Real 4chan thumbnail while it still exists; the stored preview otherwise.
