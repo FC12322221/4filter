@@ -159,7 +159,7 @@ function loadBrowserDecisions(fbDir) {
         const exKey = (typeof d.md5 === 'string' && d.md5) || (typeof d.hash === 'string' && d.hash.toLowerCase()) || null;
         if (exKey && d.label == null) examples.delete(exKey);
         else if (exKey && (d.label === 0 || d.label === 1) && /^\w+$/.test(String(d.board || '')) && Number.isSafeInteger(d.tim))
-            examples.set(exKey, { key: exKey, board: d.board, tim: d.tim, label: d.label, kind: d.kind || 'live' });
+            examples.set(exKey, { key: exKey, board: d.board, tim: d.tim, label: d.label, kind: d.kind || 'live', hash: /^[0-9a-f]{64}$/i.test(d.hash || '') ? d.hash.toLowerCase() : null, matched: d.matched || null });
         else if (exKey) examples.delete(exKey); // a later decision without a thumbnail replaces it
         const md5 = typeof d.md5 === 'string' && d.md5 ? d.md5 : null;
         let hash = typeof d.hash === 'string' ? d.hash.trim().toLowerCase() : '';
@@ -666,7 +666,7 @@ async function buildBatch(page) {
     // Images you × or un-filtered in the browser: fetched once, not reviewed, embedded by model/score.py
     // with your answer as the label (model/learn.py). Up to 50 a run; one whose file is gone is dropped.
     const ownerState = readJson(statePath('owner_examples.json'), {});
-    const owner = [];
+    const owner = [], ownerH2 = [];
     for (const ex of decisions.examples.filter(e => !ownerState[e.key]).slice(0, 50)) {
         let bytes;
         try { bytes = await getImage(`${IMG}/${ex.board}/${ex.tim}s.jpg`); }
@@ -674,6 +674,22 @@ async function buildBatch(page) {
         const dataUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
         owner.push({ ...ex, dataUrl });
         ownerState[ex.key] = 'fetched';
+        // The new-hash measurement's best test cases: a × on a copy the old hash missed (would the new
+        // hash have caught it?) and an un-filter of an old-hash false match (would it have matched too?).
+        try {
+            const h = await page.evaluate(u => window.hash2Of(u), dataUrl);
+            const succ = Object.entries(successors);
+            let best = null;
+            for (const [entry, s] of succ) { const d = Math.min(hexDistance(h.hash, s.h2), hexDistance(h.mirror, s.h2)); if (!best || d < best.d) best = { d, entry, src: s.id }; }
+            const old = ex.hash ? knownEntry(hexToWords(ex.hash)) : null, m = ex.matched && successors[ex.matched];
+            ownerH2.push(JSON.stringify({ t: new Date(NOW).toISOString().slice(0, 10), kind: ex.kind, label: ex.label, key: ex.key, h2: h.hash, q2: h.quality,
+                ...(old ? { d1: old.d, entry1: old.entry } : {}), ...(best ? { d2: best.d, entry2: best.entry, src2: best.src } : {}),
+                ...(ex.matched ? { matched: ex.matched, ...(m ? { d2matched: Math.min(hexDistance(h.hash, m.h2), hexDistance(h.mirror, m.h2)) } : {}) } : {}) }));
+        } catch (e) { /* the measurement is optional */ }
+    }
+    if (ownerH2.length) {
+        const file = statePath('v2_owner.jsonl');
+        fs.writeFileSync(file, (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '') + ownerH2.join('\n') + '\n');
     }
     if (owner.length) log(`${owner.length} image(s) you decided on in the browser fetched for training`);
     log(`batch: ${chosen.length} to review (${items.length - chosen.length} near-duplicates merged), ${skippedKnown} already filtered, ${skippedRejected} near-copies of rejected images, ${skippedCleared} near-copies of images already passed over, ${failed} failed, ${deadSkipped} skipped from ${deadThreads.size} dead threads, ${queue.length} still queued`);

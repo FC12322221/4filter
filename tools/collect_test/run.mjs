@@ -200,6 +200,9 @@ const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(
     const m = matches.find(x => x.md5 === md5Of('copy-of-first'));
     check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && man.probes?.some(p => p.entry === firstItem.hash),
         `the copy filtered by the old hash is logged with its entry; new-hash distance to the successor ${m && m.d2} (taken from a 96-px preview), and it's a probe for the model`);
+    const own = fs.readFileSync(path.join(DATA, 'state/v2_owner.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(x => x.key === 'thumb-yes==');
+    check(!!own && /^[0-9a-f]{64}$/.test(own.h2) && own.d1 === 0 && Number.isInteger(own.d2) && own.label === 1,
+        `an image you × is measured too: its new hash and distances to the old list (${own && own.d1}) and to the nearest successor (${own && own.d2})`);
     await run('7');
     check(fs.readFileSync(listFile, 'utf8') === want, 'a second run writes the same list, byte for byte');
 }

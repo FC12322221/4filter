@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.7.0
+// @version      2.7.1
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -693,7 +693,7 @@ function unfilterByIndex(idx, removeHash = false) {
         rememberRemovedHashes([item.matchedStoredHash]);
         recordDecision({ hash: item.matchedStoredHash, label: 0, kind: "removehash" });
     }
-    recordDecision({ md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"), label: 0, kind: "unfilter", img: item.img });
+    recordDecision({ md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"), label: 0, kind: "unfilter", img: item.img, matched: item.matchedStoredHash });
     if (item.post) showPost(item.post, true);
 
     // Other stored hashes may still be close enough to match this image, which used to hide it again
@@ -970,13 +970,14 @@ const liveKey = (md5, hash) => md5 || hash;
 const liveDay = () => new Date().toISOString().slice(0, 10);
 // With `img`, the decision also names the thumbnail (board and file number), so the collector can fetch
 // it and the model can learn from your answer on that image.
-function recordDecision({ md5 = null, hash = null, label, kind, img = null }) {
+function recordDecision({ md5 = null, hash = null, label, kind, img = null, matched = null }) {
     hash = typeof hash === "string" && HASH_RE.test(hash) ? hash.toLowerCase() : null;
     const key = liveKey(md5, hash);
     if (!key) return null;
     const decision = { md5, hash, label, kind, at: liveDay() };
     const t = img && (thumbUrl(img) || "").match(/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
     if (t) Object.assign(decision, { board: t[1], tim: Number(t[2]) });
+    if (matched && HASH_RE.test(matched)) decision.matched = matched.toLowerCase(); // the list entry an un-filtered image matched
     updateStoredList("liveDecisions", l => l.filter(d => liveKey(d.md5, d.hash) !== key).concat(decision).slice(-5000));
     clearTimeout(liveFlushTimer);
     liveFlushTimer = setTimeout(flushLiveDecisions, 20000);
