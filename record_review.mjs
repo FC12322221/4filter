@@ -35,6 +35,16 @@ if (bad.length) { console.error('not in this batch:', bad.join(',')); process.ex
 const overlap = allFlagged.filter(n => allUnsure.includes(n));
 if (overlap.length) { console.error('both flagged and unsure:', overlap.join(',')); process.exit(1); }
 
+// Second look (model/second_look.py): which of the tiles it listed got a different answer from the
+// first pass, so the owner can see whether that step is catching anything.
+const slPath = path.join('/tmp/4filter-view', batch, 'second-look.json');
+let secondLook;
+if (fs.existsSync(slPath)) {
+    const sl = JSON.parse(fs.readFileSync(slPath, 'utf8'));
+    const before = n => sl.firstFlagged.includes(n) ? 'flagged' : sl.firstUnsure.includes(n) ? 'unsure' : 'none';
+    secondLook = { listed: sl.listed, changed: sl.listed.filter(n => before(n) !== answer(n)).map(n => ({ n, from: before(n), to: answer(n) })) };
+}
+
 fs.mkdirSync(path.join(ROOT, 'reviews'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'candidates'), { recursive: true });
 // Trend numbers (trend_report.mjs): how many images were random checks on the model ("audit") and
@@ -49,7 +59,7 @@ const trend = {
 };
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
     batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
-    ...(dupAnswers.length ? { dupAnswers } : {}),
+    ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));
 const candidates = [...flagged, ...unsure].map(n => {
     const it = byN.get(n);
@@ -60,4 +70,5 @@ const candidates = [...flagged, ...unsure].map(n => {
     };
 });
 fs.writeFileSync(path.join(ROOT, 'candidates', batch + '.json'), JSON.stringify({ batch, candidates }));
-console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure`);
+console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure` +
+    (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : ''));

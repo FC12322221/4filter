@@ -46,78 +46,19 @@ low-scoring images kept as checks on the model are exactly where its misses turn
 
 Use "not sure" for genuine edge cases only.
 
-## Learned from feedback
+## Second look: the owner's own decisions
 
-- (12-10) Owner rejected: older rage-comic faces (cereal guy etc.), generic MS-Paint/webcomic cartoons not drawn as
-  wojaks, photos of real people (even "it's over" crying photos), real frogs/frog puppets or plushes, other animal
-  characters (bear/donkey) not clearly in pepe/wojak style, text-only image macros. Almost all "unsure" picks were
-  rejected — only mark unsure when a pepe/wojak is genuinely visible.
-- (12-11) Owner rejected a green-skinned non-pepe cartoon character (cat-eared, at a laptop) and two more
-  stick-figure/webcomic "unsure" picks: green colouring alone doesn't make something a pepe.
-- (12-13) Owner rejected non-pepe frogs (game/3D frog characters, a realistic frog), a crying seal drawn in wojak
-  style (non-human animal), and a crowd comic not drawn as wojaks.
-- (12-14) Owner rejected wojak-adjacent drawings that aren't classic wojak style (shaded facepalm figure,
-  "relief" hands-on-cheeks line drawing, a crude freehand pen face next to a photo: no template, just a drawing),
-  a screaming anime face, and an anime collage whose grinning green face is Pot of Greed (Yu-Gi-Oh card), not Pepe.
-- (12-15) Owner rejected round-headed webcomic "blob" characters, grotesque/ethnic caricature cartoons not
-  drawn as wojaks, the "this fucking sucks actually" doodle (twice, as unsure), and text-heavy image collages.
-- (12-16) Owner rejected off-model frogs/green figures that lack Pepe's actual face (purple tinfoil-hat frog, frog lying
-  in a sunflower painting, green-headed man in a suit, frogs in a bowl, a Santa-hat frog), a brown bear and a blue-haired
-  muscular face marked unsure, and a red close-up cartoon face: frogs and green figures that weren't drawn as Pepe or
-  imitating him.
-- (12-17) Owner rejected the plain white blob-body MS-Paint figure with a deadpan face (twice), shaded/realistic or
-  anime-style crying faces, political webcomics and rage-comic panels not drawn as wojaks, a brown off-model pepe blob,
-  a pony character, and frogs/creatures not drawn as Pepe: none of them imitating the template.
-- (12-18) Owner rejected the white blob-body figure again (twice), a game-dialog screenshot whose blurry green portrait
-  isn't Pepe, and a Stonetoss comic: its last-panel figure is a hunchbacked man in a green shirt, not a frog. Look
-  closely at small green figures before flagging; size is never the reason to skip (see "Size doesn't matter").
-- (12-18) Owner confirmed as good: a collage of wojak template edits (non-white characters too), a small
-  fedora wojak at the top of a text meme, Bobo edits in military uniforms in a political image, and a brown
-  apu edit in a green shirt. Leave Spurdo out: it's usually drawn fresh and doesn't bother the owner.
-- (12-19) Owner rejected cartoon portraits with glasses/beards that only resemble wojaks (a bald man with glasses,
-  a bearded man with glasses), a caricature, a crying face in a text comic drawn in its own style, a green Hulk-like
-  figure, a pink blob with green eyes and a red frog-faced devil (all three as unsure). Glasses, a beard or flat
-  colours don't make a wojak; what counts is whether the drawing is built from or imitating the template.
+This guide doesn't collect notes about the owner's feedback. His approvals and rejections are used
+directly. After a first pass over a batch, run `model/second_look.py` with your answers. It lists the
+tiles where your pass disagrees with his decisions or with a confident model, and saves a sheet showing
+each one beside the closest image he approved and the closest one he rejected:
 
-- (12-19 night) Across ~1,600 picks the owner rejected ~40, nearly all the same kind: line-drawn figures that look
-  a bit like wojaks but aren't built from or imitating the template: rage-comic faces (laughing-at-computer,
-  "wheeze"), stick/MS-Paint figures ("say I am alive", "societal collapse" heads), editorial-style cartoons and
-  caricatures drawn in their artist's own style, realistic sketch faces with glasses or beards, and comic strips
-  with no wojak drawn in them. The subject or topic of an image never decides it either way; only whether the
-  template is there.
-- (12-19 day) Owner rejected green goblins/orcs and a green alien man (not Pepe's face), loose green frog doodles,
-  rage-comic faces and a glasses sketch: green skin alone doesn't make a Pepe; the drawing has to be Pepe or
-  imitating him.
-- (12-20) Owner rejected countryballs/flag-coloured blobs, nationality caricatures (flag-shirted "burger" beaver,
-  sunglasses German, "Der Ossi", "fictional character would agree" fat guy), off-model green frog heads, and
-  detailed caricatures of specific people even when wojak-adjacent. Flag only the plain classic template faces.
-- (12-20 later) Owner rejected cat-eared girl drawings in a wojak-ish line style (grinning, "GEM" sign, smoking in a
-  hoodie; all as unsure), a crop showing only green hands with no Pepe face, and a grotesque MAGA-hat caricature.
-- (12-20 eve) Owner rejected muscle/gigachad-style line drawings, shaded or realistic screaming faces, off-model
-  coloured frogs (blue Cookie-Monster-like, pixelated), crowd/silhouette charts and a rage-comic red face: only the
-  plain template faces count.
-- (12-21) Owner rejected the rasta/stoner cartoon frog (twice: it's a different frog, not Pepe's face), the Chinese
-  crying panda-head meme, rage-comic girl line drawings, the "societal collapse" talking heads again and a frog in
-  a 40k/Warhammer panel. Not Pepe's face or the wojak template → don't flag.
-- (12-22) Owner rejected brown Spurdo-mouth bear edits (orange shirt, soda can, SS uniform: Spurdo, not Bobo or apu),
-  the glowing green cartoon face in a monitor (twice, as unsure), a CIA "glowing" sunglasses stick figure, fat/bearded
-  caricatures with glasses, a tree-stump "FACT" cartoon and green-faced Santa-hat figures that aren't Pepe's face.
-- (12-22 later) Owner rejected more off-template line drawings (big-toothed hugging figure, long-nosed grinning
-  head, Santa-hat jowly face, shaded Santa-hat portrait), another Spurdo bear edit, a TMNT turtle, a yellow
-  figure with a flag ball, an anime-face comparison meme and a Norway rage-comic strip: no wojak/pepe template.
-- (12-23) Owner rejected more rage-comic faces ("GENIUS" grin, laughing bald man, pointing "let me teach you"),
-  editorial caricatures with glasses, a crowned off-model green frog, a mecha-suited bear and an anime girl with a
-  tiny frog: same pattern as above, only the actual template faces count.
-- (12-23 later) Owner rejected a bald jowly side-profile head in a red shirt, a pink blob lying in bed and a shaded
-  screaming soldier (both as unsure), and a rage-comic crying/screaming face: same pattern, not the template.
+- a tile near-identical (similarity >= 0.95) to an image he judged gets his answer, for that picture only;
+- a tile you passed over that resembles something he approved, or that the model is confident about,
+  deserves a careful second look: those are where first-pass misses turn up.
 
-## Owner's earlier decisions
-
-`view_batch.mjs` ends by listing the tiles that are near-identical copies (embedding similarity of at
-least `ownerMatchMin`, default 0.95) of an image the owner already judged, as "said no" and "said yes".
-Give those tiles his answer: it overrides your own reading and everything above. It applies to that
-picture only, so don't carry it over to images that merely look alike. Judge every other tile by the
-definition above.
+Change only what the second look convinces you of, then record. `record_review.mjs` stores which
+listed tiles changed, so the owner can see whether the step is catching anything.
 
 ## Sheet layouts (A/B test)
 
@@ -131,7 +72,13 @@ The sheets are encrypted. Decrypt a batch to a folder outside the repo, then vie
 
     FILTER_KEY=... DATA_DIR=data-branch node view_batch.mjs <batch-id>
 
-    node record_review.mjs <batch-id> --flagged 1,2,3 --unsure 4,5
+After the first pass:
+
+    FILTER_KEY=... python3 model/second_look.py . data-branch <batch-id> --flagged 1,2,3 --unsure 4,5
+
+View `/tmp/4filter-view/<batch-id>/second-look.jpg` if it lists anything, then record the final answers:
+
+    DATA_DIR=data-branch node record_review.mjs <batch-id> --flagged 1,2,3 --unsure 4,5
 
 Run from the repo root with `DATA_DIR` pointing at a checkout of the `data` branch. This writes
 `reviews/<batch>.json` and `candidates/<batch>.json`; commit and push both to `main`.
