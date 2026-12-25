@@ -1,0 +1,25 @@
+{
+ "batch": "20261225-221211",
+ "reviewed": 19,
+ "flagged": [
+  1,
+  2,
+  3,
+  10
+ ],
+ "unsure": [
+  4,
+  6
+ ],
+ "reviewedAt": "2026-12-25T23:45:51.515Z",
+ "audits": 1,
+ "auditFlagged": 0,
+ "auditMissEstimate": 0,
+ "flaggedNearKnown": 0,
+ "secondLook": {
+  "listed": [
+   13
+  ],
+  "changed": []
+ }
+}
