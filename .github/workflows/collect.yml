@@ -96,6 +96,12 @@ jobs:
           CLASSIFIER_CACHE: ${{ github.workspace }}/classifier-cache
         run: python model/score.py . data-branch thumbs training-branch
 
+      # The classifier the userscript's live model runs in the browser (live/model.json on the data
+      # branch). Retrained only when the labels change; a failure here never stops the run.
+      - name: Train the browser's live classifier
+        continue-on-error: true
+        run: python model/live_export.py . data-branch
+
       # Saved under the training set's fingerprint, so an unchanged classifier isn't saved again.
       - name: Save trained classifier
         if: hashFiles('classifier-cache/meta.json') != ''

@@ -4,13 +4,19 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
 
 - **`userscript/4filter.user.js`** hides images whose 16×16 average hash is within a Hamming
   distance of a hash on your list, and has a review screen for adding new hashes from this repo.
-- **`collect.mjs`** runs every 4 hours in GitHub Actions (`.github/workflows/collect.yml`). It reads
+- **`collect.mjs`** runs every hour in GitHub Actions (`.github/workflows/collect.yml`). It reads
   4chan's read-only JSON API at one request per second, skips images already seen or already on the
   list, hashes the rest exactly as the userscript does (same canvas code, in Firefox), and queues
   them for review. **`model/score.py`** then clears the obvious non-matches with a small classifier
   on image embeddings and lays the rest out as numbered contact sheets on the `data` branch.
 - Contact sheets are reviewed (`record_review.mjs`), the picks are confirmed in the userscript, and
   the decisions in `feedback/` retrain the classifier.
+- **Live model** (userscript setting, off by default): thumbnails that aren't on the list are judged in
+  the browser by the collector's image model (mobileclip_s0, via onnxruntime-web, vendored in
+  `userscript/vendor/`) and a small classifier `model/live_export.py` trains on every label and
+  publishes as `live/model.json` on the data branch. It blurs, or hides, what it thinks is pepe/wojak;
+  your ✓/✗ on its calls are saved as `feedback/live-<day>.json` (embeddings, no images) and train it.
+  `tools/live_test/` runs it end to end in Chromium with stand-ins for 4chan, GitHub and the models.
 
 ## Encryption
 
