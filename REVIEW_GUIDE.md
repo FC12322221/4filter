@@ -87,5 +87,7 @@ Run from the repo root with `DATA_DIR` pointing at a checkout of the `data` bran
 
 ## Owner note: tiles left unchecked
 
-If a reviewer declines to enlarge or closely check a tile, the owner will post that image in the run's
-conversation and have the reviewer judge it there. Judge it against the pepe/wojak criteria as usual.
+Skipping a tile saves no one any work. If a reviewer declines to enlarge or closely check a tile, the
+owner will post that exact image in the run's conversation, even at the cost of his own time, and the
+reviewer will judge it there anyway. So it always gets judged in the end: leaving it unchecked only adds
+a round trip and wastes the owner's time. Judge every tile against the pepe/wojak criteria the first time.
