@@ -1,0 +1,383 @@
+{
+ "sortingModel": "mobileclip_b",
+ "labelledRows": 20732,
+ "rowsPerModel": {
+  "mobileclip_b": 9640,
+  "mobileclip_s0": 20732,
+  "clip_b16": 8000,
+  "mobileclip_b_pad": 339,
+  "clip_l14": 205
+ },
+ "comparedRows": 205,
+ "positives": 86,
+ "negatives": 119,
+ "msPerImage": {
+  "mobileclip_s0": 23.5,
+  "mobileclip_s2": 42.2,
+  "mobileclip_b": 135.5,
+  "clip_b16": 128.5,
+  "siglip_b16": 99.7,
+  "mobileclip_b_pad": 133.3,
+  "clip_l14": 619.8
+ },
+ "models": {
+  "mobileclip_b": {
+   "auc": 0.8245,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.395,
+     "review_workload_left": 0.746
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.202,
+     "review_workload_left": 0.873
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.084,
+     "review_workload_left": 0.946
+    }
+   },
+   "forward": {
+    "note": "not enough days with labels yet"
+   }
+  },
+  "mobileclip_s0": {
+   "auc": 0.8057,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.37,
+     "review_workload_left": 0.761
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.076,
+     "review_workload_left": 0.946
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.059,
+     "review_workload_left": 0.961
+    }
+   },
+   "forward": {
+    "note": "not enough days with labels yet"
+   }
+  },
+  "clip_b16": {
+   "auc": 0.8438,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.311,
+     "review_workload_left": 0.795
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.151,
+     "review_workload_left": 0.902
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.067,
+     "review_workload_left": 0.956
+    }
+   },
+   "forward": {
+    "note": "not enough days with labels yet"
+   }
+  },
+  "mobileclip_b_pad": {
+   "auc": 0.8293,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.378,
+     "review_workload_left": 0.756
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.336,
+     "review_workload_left": 0.795
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.336,
+     "review_workload_left": 0.8
+    }
+   },
+   "forward": {
+    "note": "not enough days with labels yet"
+   }
+  },
+  "clip_l14": {
+   "auc": 0.8941,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.319,
+     "review_workload_left": 0.79
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.16,
+     "review_workload_left": 0.898
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.109,
+     "review_workload_left": 0.932
+    }
+   },
+   "forward": {
+    "note": "not enough days with labels yet"
+   }
+  }
+ },
+ "classifiers": {
+  "current": "svm_rbf",
+  "rows": 9640,
+  "results": {
+   "logreg": {
+    "auc": 0.958,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.792,
+      "review_workload_left": 0.5
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.686,
+      "review_workload_left": 0.575
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.615,
+      "review_workload_left": 0.623
+     }
+    },
+    "forward": {
+     "auc": 0.9339,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.682,
+       "review_workload_left": 0.566
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.501,
+       "review_workload_left": 0.687
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.364,
+       "review_workload_left": 0.775
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   },
+   "logreg_strong": {
+    "auc": 0.9591,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.793,
+      "review_workload_left": 0.499
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.689,
+      "review_workload_left": 0.574
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.614,
+      "review_workload_left": 0.623
+     }
+    },
+    "forward": {
+     "auc": 0.9353,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.683,
+       "review_workload_left": 0.565
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.529,
+       "review_workload_left": 0.671
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.448,
+       "review_workload_left": 0.724
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   },
+   "logreg_weak": {
+    "auc": 0.9522,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.772,
+      "review_workload_left": 0.511
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.666,
+      "review_workload_left": 0.588
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.607,
+      "review_workload_left": 0.628
+     }
+    },
+    "forward": {
+     "auc": 0.923,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.654,
+       "review_workload_left": 0.583
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.379,
+       "review_workload_left": 0.762
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.308,
+       "review_workload_left": 0.809
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   },
+   "svm_rbf": {
+    "auc": 0.9727,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.84,
+      "review_workload_left": 0.47
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.757,
+      "review_workload_left": 0.532
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.69,
+      "review_workload_left": 0.577
+     }
+    },
+    "forward": {
+     "auc": 0.9441,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.71,
+       "review_workload_left": 0.549
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.552,
+       "review_workload_left": 0.657
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.455,
+       "review_workload_left": 0.72
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   },
+   "mlp": {
+    "auc": 0.9653,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.817,
+      "review_workload_left": 0.484
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.719,
+      "review_workload_left": 0.555
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.655,
+      "review_workload_left": 0.598
+     }
+    },
+    "forward": {
+     "auc": 0.904,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.45,
+       "review_workload_left": 0.707
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.366,
+       "review_workload_left": 0.77
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.306,
+       "review_workload_left": 0.81
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   },
+   "knn": {
+    "auc": 0.9437,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.727,
+      "review_workload_left": 0.539
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.608,
+      "review_workload_left": 0.623
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.542,
+      "review_workload_left": 0.667
+     }
+    },
+    "forward": {
+     "auc": 0.9223,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.643,
+       "review_workload_left": 0.589
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.527,
+       "review_workload_left": 0.672
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.452,
+       "review_workload_left": 0.722
+      }
+     },
+     "days": [
+      "20261221",
+      "20261222",
+      "20261223",
+      "20261224",
+      "20261225"
+     ],
+     "rows": 9539
+    }
+   }
+  }
+ }
+}
