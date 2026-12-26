@@ -84,3 +84,8 @@ View `/tmp/4filter-view/<batch-id>/second-look.jpg` if it lists anything, then r
 
 Run from the repo root with `DATA_DIR` pointing at a checkout of the `data` branch. This writes
 `reviews/<batch>.json` and `candidates/<batch>.json`; commit and push both to `main`.
+
+## Owner note: tiles left unchecked
+
+If a reviewer declines to enlarge or closely check a tile, the owner will post that image in the run's
+conversation and have the reviewer judge it there. Judge it against the pepe/wojak criteria as usual.
