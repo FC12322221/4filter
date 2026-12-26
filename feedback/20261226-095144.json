@@ -1,0 +1,58 @@
+{
+ "batch": "20261226-095144",
+ "decidedAt": "2026-12-26T12:56:06.253Z",
+ "accepted": [
+  "20261226-095144-22",
+  "20261226-095144-16",
+  "20261226-095144-14",
+  "20261226-095144-12",
+  "20261226-095144-11",
+  "20261226-095144-10",
+  "20261226-095144-8",
+  "20261226-095144-7",
+  "20261226-095144-6",
+  "20261226-095144-4",
+  "20261226-095144-5",
+  "20261226-095144-3",
+  "20261226-095144-2",
+  "20261226-095144-1"
+ ],
+ "rejected": [
+  {
+   "id": "20261226-095144-40",
+   "hash": "7ff86ff8411907fc57f8dff32fbc38ed274930293fe965e33865116100090000",
+   "unsure": true
+  },
+  {
+   "id": "20261226-095144-30",
+   "hash": "efbfe77ff7dff695eec18bd14b99230123832b97c3fb827bbfbfc3bfe67fffff",
+   "unsure": true
+  },
+  {
+   "id": "20261226-095144-19",
+   "hash": "ffffe1dff9c57fdfe3d7ab37c31efeaeffdfbdbde7f7ff9fffa3ff82fffeffff",
+   "unsure": true
+  },
+  {
+   "id": "20261226-095144-15",
+   "hash": "01fff7ffff07fe17e00fc0038003f00ff82fffffe5ece30fc3c767e7c7e3eff7",
+   "unsure": true
+  },
+  {
+   "id": "20261226-095144-21",
+   "hash": "fef0fe00f800f400fc809880faffffffffffffeff7ffc7cbdfefdfffdbd9999b",
+   "unsure": false
+  },
+  {
+   "id": "20261226-095144-9",
+   "hash": "fffffffffe3ffe3ffe3ffe3ffe3ffe3fee3fc43fc63f87ff83ffcbffffffffff",
+   "unsure": false
+  },
+  {
+   "id": "20261226-095144-44",
+   "hash": "fffffdfff9dffddffe7ffd7ffc9fe83fe25ffc3ffebff93ecafcaef4fbfcffff",
+   "unsure": false,
+   "check": true
+  }
+ ]
+}
