@@ -50,7 +50,7 @@
   ],
   "trialAllWorksafe": true,
   "trialCapPerRun": 50,
-  "excludeBoards": [],
+  "excludeBoards": ["mlp"],
   "scanBudgetMinutes": 30,
   "maxSeen": 6000000,
   "classifier": "svm_rbf",
