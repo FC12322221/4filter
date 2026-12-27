@@ -64,6 +64,13 @@ if (!flagged.length && sure.length >= 3 && !force) {
     die(`nothing flagged, but the model scores ${sure.length} tiles >= 0.98 (${sure.slice(0, 12).join(',')}${sure.length > 12 ? ',…' : ''}). Add --force if that's right.`);
 }
 
+// ---- a flag on a tile the model scores low becomes "not sure": on the owner's decisions of 12-24 to
+// 12-27 he rejected 27% of the reviewer's flags scored under 0.5 and 1% of those scored 0.8 or more.
+// He still sees every one; only the "confident" label is withheld. config flagMinScore (0.5); 0 turns it off.
+const flagMin = CONFIG.flagMinScore ?? 0.5;
+const capped = flagged.filter(n => (byN.get(n).score ?? 1) < flagMin);
+for (const n of capped) { flagged.splice(flagged.indexOf(n), 1); unsure.push(n); }
+
 // ---- tiles the reviewer passed over that the model is confident about go to the owner as "not sure"
 const routeAt = CONFIG.routeToOwnerScore ?? 0.8;
 const routed = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && (it.score ?? 0) >= routeAt).map(it => it.n);
@@ -105,7 +112,7 @@ const trend = {
 };
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
     batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
-    ...(routed.length ? { routedToOwner: routed } : {}), ...(spotChecks.length ? { spotChecks } : {}),
+    ...(routed.length ? { routedToOwner: routed } : {}), ...(capped.length ? { lowScoreToUnsure: capped } : {}), ...(spotChecks.length ? { spotChecks } : {}),
     ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));
 const candidate = n => {
@@ -140,5 +147,6 @@ if (decided && fs.existsSync(candPath)) {
 }
 console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure` +
     (routed.length ? ` (${routed.length} of them passed over but scored >= ${routeAt} by the model: sent to the owner)` : '') +
+    (capped.length ? `; ${capped.length} flag(s) on tiles scored under ${flagMin} recorded as not sure (${capped.join(',')})` : '') +
     (spotChecks.length ? `; ${spotChecks.length} passed-over tile(s) sent to the owner as spot checks` : '') +
     (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : '') + note);

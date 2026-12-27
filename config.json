@@ -67,6 +67,7 @@
   "auditLowRate": 0.001,
   "maxTrainingBytes": 80000000,
   "routeToOwnerScore": 0.8,
+  "flagMinScore": 0.5,
   "spotCheckRate": 0.01,
   "clearedMaxScore": 0.5
 }

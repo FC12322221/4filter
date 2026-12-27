@@ -57,6 +57,14 @@ each one beside the closest image he approved and the closest one he rejected:
 - a tile you passed over that resembles something he approved, or that the model is confident about,
   deserves a careful second look: those are where first-pass misses turn up.
 
+- a tile you flagged that the model scores under 0.5 (`flagMinScore` in config.json) is listed too:
+  he rejects about a quarter of those flags. `record_review.mjs` records such a flag as "not sure"
+  either way, so he settles it; drop it if the second look shows it isn't the template.
+
+Before the first pass, `view_batch.mjs` also prints your track record against his decisions over the
+last 3 days (how often he rejected flags in each score band, and "not sure" picks) and saves
+`track-record.jpg`: recent flags he rejected and low-scoring flags he approved. View it before the sheets.
+
 Change only what the second look convinces you of, then record. `record_review.mjs` stores which
 listed tiles changed, so the owner can see whether the step is catching anything. Tiles you still pass
 over that the model scores 0.8 or more are sent to the owner as "not sure" automatically (marked as the

@@ -15,6 +15,11 @@ Listed:
 Flagged tiles that merely resemble a rejection are not listed: tested on the owner's decisions from
 12-21 to 12-23, that rule caught none of his later rejections (they are one-offs; his approvals
 outnumber them 25 to 1).
+- flagged tiles the model scores under config flagMinScore (0.5). On his decisions of 12-24 to 12-27 he
+  rejected 27% of such flags (1% of those scored 0.8 or more); on the 11 batches of 12-27 this listed
+  70 flags and 17 of the 20 he rejected. (Flagged tiles closer to a rejection than to an approval were
+  tested again on those batches: 18 listed, 3 of them rejected, so still not listed.)
+  record_review.mjs records such a flag as "not sure" anyway; this is the reviewer's chance to drop it.
 
 Writes <out>/second-look.jpg (tile | closest approval | closest rejection; with more than 7 rows also
 second-look-2.jpg and so on, so each sheet stays legible) and <out>/second-look.json
@@ -124,6 +129,7 @@ def main(root, data_dir, bid, argv):
         return dequantize(*e) if e else None
 
     ids, V, L = owner_set(root, data_dir, model)
+    flag_min = (read_json(os.path.join(root, 'config.json'), {}) or {}).get('flagMinScore', 0.5)
     listed = []
     for n, it in sorted(items.items()):
         v = vector(it)
@@ -142,6 +148,8 @@ def main(root, data_dir, bid, argv):
             reason = 'resembles an owner approval'
         elif answer == 'passed' and score >= MODEL_SURE:
             reason = 'model is confident'
+        elif answer == 'flagged' and score < flag_min:
+            reason = f'flagged, model scores it under {flag_min}'
         if reason:
             listed.append({'n': n, 'answer': answer, 'reason': reason, 'score': round(score, 3),
                            'approvedSim': round(ys, 3), 'approvedId': ids[yi],

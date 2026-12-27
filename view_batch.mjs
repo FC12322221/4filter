@@ -3,6 +3,7 @@
 // Prints the paths of the decrypted sheets. Default out-dir: /tmp/4filter-view/<batch-id>.
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { decryptBuf } from './lib/secret.mjs';
 
@@ -24,3 +25,9 @@ for (const name of manifest.sheets) {
     fs.writeFileSync(dest, plain);
     console.log(dest);
 }
+// The reviewer's track record against the owner's decisions (model/reviewer_brief.py): each review
+// run starts with no memory, so this is how his answers reach the next first pass. Not fatal if it fails.
+const brief = spawnSync('python3', [path.join(ROOT, 'model', 'reviewer_brief.py'), ROOT, path.join(path.dirname(out), '_track-record')],
+    { encoding: 'utf8', env: process.env });
+if (brief.status === 0) process.stdout.write(brief.stdout);
+else console.log(`(track record unavailable: ${(brief.stderr || brief.error?.message || '').trim().split('\n').pop()})`);
