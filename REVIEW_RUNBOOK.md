@@ -6,6 +6,9 @@ Part 2 is the owner's twice-daily review task as of 2026-12-27; only what was ti
 changed there (the passphrase isn't written in this public repo, cloning is plain git, the commit
 attribution is the runner's own, "the Read tool" is "view").
 
+The review is moving from Claude to Grok: `TRANSITION.md` has the status, the steps and the baseline to
+compare against. Read it before the first run.
+
 The owner supplies two secrets outside this file: the passphrase (environment variable `FILTER_KEY`) and
 a GitHub token with push access to FC12322221/4filter (`GITHUB_TOKEN`). Neither may ever be written into
 the repository, a commit or a summary.
@@ -104,7 +107,9 @@ more tiles at 0.98 or above (look at those tiles again; if passing them is right
 flags on tiles the model scores under 0.5 are recorded as "not sure" (`flagMinScore` in `config.json`);
 tiles you passed that the model scores 0.8 or more go to the owner as "not sure", marked as the model's
 call; about 1 in 100 passed tiles go to him as spot checks. If he has already decided a batch, new picks go
-to `candidates/<batch-id>-added.json`, which is normal.
+to `candidates/<batch-id>-added.json`, which is normal. Add `--reviewer <your name>` (Grok: `--reviewer grok`)
+to the command so the owner's track record shows each reviewer separately (`TRANSITION.md`); the name
+`model` is reserved for the model-only review.
 
 **Step 5.**
 
