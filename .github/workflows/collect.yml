@@ -144,3 +144,22 @@ jobs:
             git commit -q -m "$msg"
             git push -f "$url" data:data
           fi
+
+      # Model-only review (config autoReview.enabled, auto_review.mjs): the picks come from the model's
+      # score alone and are recorded on main for the owner's review screen. While it is off this does
+      # nothing, and batches wait for a reviewer (record_review.mjs).
+      - name: Model review
+        env:
+          DATA_DIR: data-branch
+        run: |
+          node auto_review.mjs
+          if [ -n "$(git status --porcelain -- reviews candidates)" ]; then
+            node check_no_images.mjs candidates reviews
+            git add -- reviews candidates
+            git -c user.name="4filter-bot" -c user.email="4filter-bot@users.noreply.github.com" commit -q -m "Model review $(date -u +%Y-%m-%dT%H:%MZ)"
+            for i in 1 2 3 4 5; do
+              if git push -q origin HEAD:main; then exit 0; fi
+              git fetch -q origin main && git rebase -q FETCH_HEAD
+            done
+            exit 1
+          fi

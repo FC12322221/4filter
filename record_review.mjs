@@ -1,4 +1,6 @@
-// Records a review: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force]
+// Records a review: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force] [--reviewer <name>]
+// --reviewer is stored in the review; "model" (auto_review.mjs) means no one looked at the sheets, which
+// model/learn.py and collect.mjs treat differently (only the owner's decisions become labels).
 // Numbers may be separated by commas and/or spaces; "--flagged none" records a batch with no picks.
 // Reads the batch manifest from $DATA_DIR/batches/<batch>/ and writes reviews/<batch>.json and
 // candidates/<batch>.json (what the userscript's review screen shows).
@@ -16,15 +18,17 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data-branch'));
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
-const usage = 'usage: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force]';
+const usage = 'usage: node record_review.mjs <batch-id> --flagged 1,2,3 [--unsure 4,5] [--force] [--reviewer <name>]';
 const die = msg => { console.error(msg); process.exit(1); };
 
 // ---- arguments: strict, so a typo can't silently drop picks
 const [batch, ...rest] = process.argv.slice(2);
 if (!batch || batch.startsWith('--')) die(usage);
 const lists = { '--flagged': null, '--unsure': null };
-let force = false, current = null;
+let force = false, current = null, reviewer = null, wantReviewer = false;
 for (const tok of rest) {
+    if (wantReviewer) { if (tok.startsWith('--')) die(`--reviewer needs a name\n${usage}`); reviewer = tok; wantReviewer = false; continue; }
+    if (tok === '--reviewer') { if (reviewer) die('--reviewer given twice'); wantReviewer = true; current = null; continue; }
     if (tok === '--force') { force = true; current = null; continue; }
     if (tok in lists) { if (lists[tok]) die(`${tok} given twice`); lists[tok] = []; current = tok; continue; }
     if (tok.startsWith('--')) die(`unknown option ${tok}\n${usage}`);
@@ -35,6 +39,7 @@ for (const tok of rest) {
         lists[current].push(Number(part));
     }
 }
+if (wantReviewer) die(`--reviewer needs a name\n${usage}`);
 if (!lists['--flagged']) die(`--flagged is required (use "--flagged none" for a batch with no picks)\n${usage}`);
 const allFlagged = [...new Set(lists['--flagged'])], allUnsure = [...new Set(lists['--unsure'] || [])];
 
@@ -87,7 +92,7 @@ const spotChecks = manifest.items.filter(it => !flagged.includes(it.n) && !unsur
 // first pass, so the owner can see whether that step is catching anything.
 const slPath = path.join('/tmp/4filter-view', batch, 'second-look.json');
 let secondLook;
-if (fs.existsSync(slPath)) {
+if (reviewer !== 'model' && fs.existsSync(slPath)) {  // a model-only review had no second look
     const sl = JSON.parse(fs.readFileSync(slPath, 'utf8'));
     if (sl.batch === batch) {
         const before = n => sl.firstFlagged.includes(n) ? 'flagged' : sl.firstUnsure.includes(n) ? 'unsure' : 'none';
@@ -111,7 +116,7 @@ const trend = {
         ? { flaggedNearKnown: manifest.items.filter(it => isFlagged(it) && it.nearPos >= 0.95).length } : {}),
 };
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
-    batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...trend,
+    batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...(reviewer ? { reviewer } : {}), ...trend,
     ...(routed.length ? { routedToOwner: routed } : {}), ...(capped.length ? { lowScoreToUnsure: capped } : {}), ...(spotChecks.length ? { spotChecks } : {}),
     ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));

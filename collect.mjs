@@ -761,13 +761,16 @@ function applyReviews() {
         if (review && manifest) {
             const flagged = new Set(review.flagged || []);
             const unsure = new Set(review.unsure || []);
+            // After a model-only review (auto_review.mjs) only the tiles the model was nearly certain of are
+            // skipped from now on: the rest of what it passed over gets another look when it comes back.
+            const clearBelow = review.reviewer === 'model' ? (CONFIG.autoReview?.negativeBelow ?? 0.1) : (CONFIG.clearedMaxScore ?? 0.5);
             for (const it of manifest.items) {
                 const st = stats[it.board] ||= {};
                 st.reviewed = (st.reviewed || 0) + 1;
                 if (flagged.has(it.n)) st.flagged = (st.flagged || 0) + 1;
                 // Passed over: near-copies are skipped from now on. Not when the model was fairly sure it
                 // was a match: that's where reviewer misses are, and the next copy deserves another look.
-                else if (!unsure.has(it.n) && isInformative(it.hash) && !((it.score ?? 0) >= (CONFIG.clearedMaxScore ?? 0.5))) cleared[it.hash] = NOW;
+                else if (!unsure.has(it.n) && isInformative(it.hash) && !((it.score ?? 0) >= clearBelow)) cleared[it.hash] = NOW;
             }
         }
         fs.rmSync(path.join(batchesDir, id), { recursive: true, force: true });

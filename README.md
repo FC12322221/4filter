@@ -11,6 +11,10 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
   on image embeddings and lays the rest out as numbered contact sheets on the `data` branch.
 - Contact sheets are reviewed (`record_review.mjs`), the picks are confirmed in the userscript, and
   the decisions in `feedback/` retrain the classifier.
+- Without a reviewer: with `autoReview.enabled` in `config.json`, each collect run records the model's
+  own picks (`auto_review.mjs`: score >= `flagAt` flagged, >= `unsureAt` "not sure") for the review
+  screen. Only your decisions on those become labels, and passed-over tiles count as negatives only
+  under `negativeBelow`. `REVIEW_RUNBOOK.md` has the steps for a reviewer (any agent or person) instead.
 - What you do on the page (the hide button, un-filter and Remove hash in the corner pop-up, list edits)
   is saved as `feedback/live-<day>.json` (MD5 and hash, the day but not the time) and counts like a
   review decision. For the hide button and un-filter it also names the thumbnail (board and file

@@ -2,6 +2,8 @@
 
 Label per image: 1 if the reviewer flagged it, 0 if passed over, None if marked "not sure" (the
 owner's later accept/reject in the browser settles those; see common.feedback_labels).
+Batches reviewed by the model alone (review "reviewer": "model", auto_review.mjs) are labelled only by
+the owner: see the comment in main().
 Each row also keeps the item's model score, whether it was a random check ("audit", with the chance it
 had of being picked, "auditP") and its board, for measuring misses and evaluating models later.
 Images the model cleared without review never reach a sheet, so they are never used as labels.
@@ -26,10 +28,26 @@ def main(root, data_dir):
         if bid in learned or not review or not manifest:
             continue
         flagged, unsure = set(review.get('flagged', [])), set(review.get('unsure', []))
+        # A model-only review (auto_review.mjs) is the model's own opinion: training on it would teach the
+        # model its own mistakes. Its picks wait for the owner's decision (label None until then); a tile
+        # it passed over is a negative only when the model was nearly certain (score under
+        # autoReview.negativeBelow); other passed-over tiles are left out, except spot checks, which the
+        # owner decides.
+        by_model = review.get('reviewer') == 'model'
+        neg_below = (cfg.get('autoReview') or {}).get('negativeBelow', 0.1)
+        spot = set(review.get('spotChecks', []))
         for it in manifest['items']:
             if 'emb' not in it:
                 continue
-            label = 1 if it['n'] in flagged else (None if it['n'] in unsure else 0)
+            if by_model:
+                if it['n'] in flagged or it['n'] in unsure or it['n'] in spot:
+                    label = None
+                elif (it.get('score') or 0) < neg_below:
+                    label = 0
+                else:
+                    continue
+            else:
+                label = 1 if it['n'] in flagged else (None if it['n'] in unsure else 0)
             row = {'id': f"{bid}-{it['n']}", 'q': it['emb'], 's': it['embScale'], 'label': label,
                    'm': (manifest.get('model') or {}).get('embeddingModel', 'mobileclip_s0')}
             for k in ('score', 'board'):
