@@ -118,6 +118,9 @@ So they aren't redone or mistaken for something older:
 - `trend_report.mjs` no longer counts spot checks (or held-back checks) as flagged picks.
 - Comparing reviewers: from 12-29 the "not sure" columns of `reviewer_brief.py` cover only the picks that
   reach the owner; held-back picks aren't decided by him, so they don't count for or against a reviewer.
+- Claude's scheduled review prompt and part 2 of `REVIEW_RUNBOOK.md`, with the owner's approval: the HARD
+  RULE's last clause now reads "do not leave any tile without a decision" (was "without a flagged or unsure
+  decision", which read literally told the reviewer to flag or mark "not sure" every tile).
 
 ## Rules the owner has set
 
