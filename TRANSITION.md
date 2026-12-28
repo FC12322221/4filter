@@ -93,6 +93,32 @@ So they aren't redone or mistaken for something older:
 - Claude's scheduled review prompt, edited with the owner's approval: view the track record before the
   first batch; commit attribution from the session.
 
+## Changes made on 2026-12-28
+
+- Userscript 2.8.0: when 4chan no longer has a full-size image, the review-screen hover and the corner
+  pop-up hover use an archive's copy (boards per archive from 4chan X's `archives.json`).
+- After the owner's complaint about the false-positive rate (12-28: 68 of 438 picks rejected, 15.5%), a
+  backtest on his decisions of 12-25 to 12-28 (81 batches, 2,834 picks; 358 rejected, 12.6%): he rejected
+  208 of the 373 picks that were the reviewer's own "not sure" on a tile the model scores under 0.5, or any
+  pick under 0.5 on a trial board (56%), against 150 of the other 2,461 (6.1%, 5.1% to 7.1% a day). Those
+  373 also held 165 of his 2,476 approvals (6.7%). `record_review.mjs` now holds such picks back from his
+  screen (`unsureMinScore`, `trialMinScore` in `config.json`; 0 turns a rule off); they stay in the review
+  as "not sure" (no label; near-copies can come back), and 1 in 5 (`heldBackCheckRate`) still go to him as
+  checks marked `held`, left off unless he clicks them. `ab_report.mjs` prints a fourth line on those checks:
+  how many held-back picks he says were pepe/wojak, i.e. what holding them back misses. A small logistic
+  model on the low-score picks (score, "not sure", similarity to his earlier answers and to the earlier
+  picks he judged), trained on the days before and tested on the next, held back about as well as the plain
+  "not sure under 0.5" rule on 12-27 (123 held: 71 rejections, 52 approvals; rule: 120, 69, 51) and a little
+  better on 12-28 (55 held: 42, 13; rule: 60, 40, 20). Not enough to justify it, so the plain rule was kept.
+- The flags under 0.5 on established boards are still sent as "not sure": he accepted 78% of them. They are
+  most of what remains of the rejections (85 of the 150 in the backtest).
+- Userscript 2.9.0: the review screen shows whole batches, oldest first, up to `reviewChunk` images (setting,
+  default 1000; 0 = all), and Accept saves only those; "Next batches" shows the next screen. Clicks on
+  batches not on the screen are kept. Held-back checks have their own group.
+- `trend_report.mjs` no longer counts spot checks (or held-back checks) as flagged picks.
+- Comparing reviewers: from 12-29 the "not sure" columns of `reviewer_brief.py` cover only the picks that
+  reach the owner; held-back picks aren't decided by him, so they don't count for or against a reviewer.
+
 ## Rules the owner has set
 
 - `REVIEW_GUIDE.md` is his: never edit it without his explicit permission.

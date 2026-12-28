@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.8.0
+// @version      2.9.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -91,7 +91,8 @@ const DEFAULT_SETTINGS = {
     githubRepo: "FC12322221/4filter",
     githubToken: "",
     filterKey: "",
-    syncList: true             // add hashes from the repo's list (data branch, lists/hashes.txt) every 6 hours
+    syncList: true,            // add hashes from the repo's list (data branch, lists/hashes.txt) every 6 hours
+    reviewChunk: 1000          // review screen: whole batches, oldest first, up to this many images (0 = all waiting)
 };
 let settings = Object.assign({}, DEFAULT_SETTINGS, GM_getValue("settings", {}));
 // The in-browser model (2.2.0 to 2.4.x) was removed in 2.5.0: drop its setting, and once, the ~60 MB it
@@ -310,7 +311,8 @@ function main() {
             GitHub repository: <input type="text" id="fourfilter-github-repo" value="${escapeHtml(settings.githubRepo || "")}" placeholder="owner/repo" /><br />
             Access token: <input type="password" id="fourfilter-github-token" value="" placeholder="${settings.githubToken ? "saved (type to replace)" : "github_pat_…"}" autocomplete="new-password" data-lpignore="true" /> <sup>[5]</sup><br />
             Passphrase: <input type="password" id="fourfilter-filter-key" value="" placeholder="${settings.filterKey ? "saved (type to replace)" : "4filter passphrase"}" autocomplete="new-password" data-lpignore="true" /> <sup>[6]</sup><br />
-            <button type="button" id="fourfilter-open-review">Review new filters</button><br />
+            <button type="button" id="fourfilter-open-review">Review new filters</button>
+            at most <input type="number" min="0" step="50" style="width:5em" id="fourfilter-review-chunk" value="${Number(settings.reviewChunk) || 0}" /> images at a time <sup>[9]</sup><br />
             <input type="checkbox" id="fourfilter-checkbox-sync" ${settings.syncList ? "checked" : ""}><label for="fourfilter-checkbox-sync">Add new hashes from the repository's list every 6 hours <sup>[8]</sup></label>
             <button type="button" id="fourfilter-sync-now">Sync now</button><br />
             <span id="fourfilter-sync-status">${escapeHtml(listSyncText())}</span> <button type="button" id="fourfilter-sync-take-left" style="display:none"></button><br /><br />
@@ -327,6 +329,7 @@ function main() {
                 <div class="fourfilter-footnote"><sup>[5]</sup> Fine-grained token limited to the 4filter repository, with Contents: Read and write. Stored only in your userscript manager.</div>
                 <div class="fourfilter-footnote"><sup>[6]</sup> Decrypts the image previews stored in the 4filter repository. Enter it once; it's stored only in your userscript manager.</div>
                 <div class="fourfilter-footnote"><sup>[8]</sup> The repository's list is everything accepted in reviews plus what you filtered or took off in any browser (with a token, those decisions are saved there). New entries are added to yours; hashes you took off on this device stay off.</div>
+                <div class="fourfilter-footnote"><sup>[9]</sup> The review screen takes whole batches, oldest first, until the next would go over this many images (always at least one batch). Accepting saves just those; the rest wait for the next time you open it. 0 = everything waiting at once.</div>
             </small>
             <div id="fourfilter-save-button-wrapper">
                 <input type="button" value="Save and reload" id="fourfilter-save-button" />
@@ -376,6 +379,8 @@ function main() {
             settings.matchMirrored = document.querySelector("#fourfilter-checkbox-mirrored")?.checked ?? settings.matchMirrored;
             settings.syncList = document.querySelector("#fourfilter-checkbox-sync")?.checked ?? settings.syncList;
             settings.githubRepo = (document.querySelector("#fourfilter-github-repo")?.value || "").trim();
+            const chunk = parseInt(document.querySelector("#fourfilter-review-chunk")?.value, 10);
+            settings.reviewChunk = chunk >= 0 ? chunk : DEFAULT_SETTINGS.reviewChunk;
             // The token and passphrase fields start empty (the saved values are never written into
             // the page, where the browser's password manager and the site's own scripts could see
             // them). Empty = keep what's saved. Clear the fields before reloading so the browser
@@ -1132,8 +1137,10 @@ async function syncList({ force = false, takeLeftOff = false } = {}) {
 // save loses nothing: it is retried from the review screen ("Retry saving") and on the next page load.
 
 // rejected: tiles you rejected. Spot checks (tiles the reviewer passed over, sent to you to measure its
-// misses) are the other way round: rejected unless you click them, kept in checkYes.
-let reviewState = { files: [], items: [], previewNote: "", rejected: new Set(GM_getValue("reviewRejected", [])), checkYes: new Set(GM_getValue("reviewCheckYes", [])) };
+// misses) and held-back checks (a sample of the "not sure" picks held back from you, to measure what
+// that misses) are the other way round: rejected unless you click them, kept in checkYes.
+// waiting: batches left for the next screen (settings.reviewChunk).
+let reviewState = { files: [], items: [], waiting: 0, previewNote: "", rejected: new Set(GM_getValue("reviewRejected", [])), checkYes: new Set(GM_getValue("reviewCheckYes", [])) };
 const isRejected = c => c.check ? !reviewState.checkYes.has(c.id) : reviewState.rejected.has(c.id);
 
 // ---- encrypted previews
@@ -1479,18 +1486,41 @@ async function openReview() {
     grid.textContent = "";
     setReviewStatus("Loading candidates…");
     updateRetryButton();
-    dlg.showModal();
+    const nextBtn = dlg.querySelector("#fourfilter-review-next");
+    if (nextBtn) nextBtn.style.display = "none";
+    if (!dlg.open) dlg.showModal(); // "Next batches" reloads it while it's open
     try {
-        const files = await pendingBatchFiles({ fresh: true });
-        log(`Review: ${files.length} batch(es) to load: ${files.map(f => f.name).join(", ") || "none"}`);
-        const batches = await Promise.all(files.map(f => ghRequest("GET", `contents/candidates/${f.name}?ref=main`, { raw: true, timeout: 60000 })));
+        // Oldest batches first (a batch's name is the time it was made), whole batches only, until the
+        // next would go over settings.reviewChunk images (always at least one): with a backlog you work
+        // through it a screen at a time, and Accept saves just what's on the screen.
+        const files = (await pendingBatchFiles({ fresh: true })).slice().sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        const cap = Math.max(0, parseInt(settings.reviewChunk, 10) || 0);
+        log(`Review: ${files.length} batch(es) waiting: ${files.map(f => f.name).join(", ") || "none"}; at most ${cap || "all"} images at a time`);
+        // Clicks are kept per tile until their batch is saved; drop those whose batch is no longer
+        // waiting (decided on another device).
+        const stem = s => s.split("-").slice(0, 2).join("-");
+        const live = new Set(files.map(f => stem(f.name.replace(/\.json$/, ""))));
+        for (const [set, key] of [[reviewState.rejected, "reviewRejected"], [reviewState.checkYes, "reviewCheckYes"]]) {
+            const stale = [...set].filter(id => !live.has(stem(id)));
+            if (stale.length) { stale.forEach(id => set.delete(id)); GM_setValue(key, [...set]); }
+        }
         reviewState.files = [];
         reviewState.items = [];
-        batches.forEach((b, i) => {
-            if (!b || !Array.isArray(b.candidates)) { warn(`Review: ${files[i].name} vanished or is malformed; skipped.`); return; }
-            reviewState.files.push({ name: files[i].name, batch: b.batch });
-            b.candidates.forEach(c => reviewState.items.push({ ...c, batch: b.batch }));
-        });
+        let next = 0, full = false;
+        while (next < files.length && !full) {
+            const group = files.slice(next, next + (cap ? 4 : files.length));
+            next += group.length;
+            const docs = await Promise.all(group.map(f => ghRequest("GET", `contents/candidates/${f.name}?ref=main`, { raw: true, timeout: 60000 })));
+            for (let i = 0; i < group.length; i++) {
+                const b = docs[i];
+                if (!b || !Array.isArray(b.candidates)) { warn(`Review: ${group[i].name} vanished or is malformed; skipped.`); continue; }
+                if (cap && reviewState.files.length && reviewState.items.length + b.candidates.length > cap) { full = true; break; }
+                reviewState.files.push({ name: group[i].name, batch: b.batch });
+                b.candidates.forEach(c => reviewState.items.push({ ...c, batch: b.batch }));
+            }
+        }
+        reviewState.waiting = files.length - reviewState.files.length; // left for the next screen (or skipped as malformed)
+        if (reviewState.waiting) log(`Review: showing the oldest ${reviewState.files.length} batch(es); ${reviewState.waiting} wait for the next screen`);
         // Previews are only a fallback for thumbnails 4chan has deleted, so a missing or wrong
         // passphrase doesn't block reviewing; it just leaves those tiles blank.
         let undecrypted = 0;
@@ -1571,7 +1601,9 @@ const reviewRank = c => c.unsure ? 0 : c.check ? 2 : 1; // not sure, picked, spo
 function reviewTileTitle(c) {
     const why = c.model ? `The reviewer passed over this one, but the model is fairly sure (score ${Number(c.score).toFixed(2)}). `
         : c.unsure ? "Not sure. " : "";
-    if (c.check) return `Spot check: the reviewer passed over this one. ${isRejected(c) ? "Left off your list; click if it IS pepe/wojak" : "You said it IS pepe/wojak; click to undo"}. /${c.board}/ thread ${c.thread}`;
+    const onOff = isRejected(c) ? "Left off your list; click if it IS pepe/wojak" : "You said it IS pepe/wojak; click to undo";
+    if (c.held) return `Held back: the reviewer wasn't sure and the model scores it ${c.score != null ? Number(c.score).toFixed(2) : "low"}; a sample of these is shown to measure what holding them back misses. ${onOff}. /${c.board}/ thread ${c.thread}`;
+    if (c.check) return `Spot check: the reviewer passed over this one. ${onOff}. /${c.board}/ thread ${c.thread}`;
     return why + "Click to " + (reviewState.rejected.has(c.id) ? "un-reject" : "reject") + `. /${c.board}/ thread ${c.thread}` +
         (c.score != null ? ` · model score ${Number(c.score).toFixed(3)}` : "");
 }
@@ -1583,7 +1615,8 @@ function renderReview() {
     const groups = [
         ["Not sure: look at these closely", c => c.unsure],
         ["Picked", c => !c.unsure && !c.check],
-        ["Spot checks: the reviewer passed over these. They're left off your list unless you click one that IS pepe/wojak", c => c.check]
+        ["Spot checks: the reviewer passed over these. They're left off your list unless you click one that IS pepe/wojak", c => c.check && !c.held],
+        ["Held back: a sample of the \"not sure\" picks the model doubts, which you've mostly rejected. Left off your list unless you click one that IS pepe/wojak", c => c.held]
     ].map(([label, test]) => [label, reviewState.items.filter(test)]).filter(([, items]) => items.length);
     for (const [label, items] of groups) {
         if (groups.length > 1) {
@@ -1618,7 +1651,7 @@ function reviewTile(c) {
         if (c.check) {
             const k = document.createElement("span");
             k.className = "fourfilter-c";
-            k.textContent = "check";
+            k.textContent = c.held ? "held" : "check";
             tile.appendChild(k);
         }
         if (c.model) {
@@ -1650,10 +1683,14 @@ function updateReviewCounts() {
     const dlg = document.querySelector("#fourfilter-review-dialog");
     const total = reviewState.items.length;
     const rej = reviewState.items.filter(isRejected).length;
-    const unsure = reviewState.items.filter(c => c.unsure).length, checks = reviewState.items.filter(c => c.check).length;
+    const unsure = reviewState.items.filter(c => c.unsure).length, checks = reviewState.items.filter(c => c.check && !c.held).length;
+    const held = reviewState.items.filter(c => c.held).length;
     const unsaved = loadPendingFeedback().length;
+    const offUnlessClicked = [checks && `${checks} spot check${checks === 1 ? "" : "s"}`, held && `${held} held back`].filter(Boolean).join(" and ");
+    const waiting = reviewState.waiting
+        ? ` Oldest ${reviewState.files.length} batch${reviewState.files.length === 1 ? "" : "es"} shown; ${reviewState.waiting} more wait for the next screen.` : "";
     setReviewStatus((total
-        ? `${total} candidates (${unsure} marked "?" = not sure` + (checks ? `, ${checks} spot checks, left off unless you click them` : "") + `). Click images to reject them; ${rej} rejected.`
+        ? `${total} candidates (${unsure} marked "?" = not sure` + (offUnlessClicked ? `; ${offUnlessClicked}, left off unless you click them` : "") + `). Click images to reject them; ${rej} rejected.` + waiting
         : "Nothing to review." + (unsaved ? ` ${unsaved} batch(es) of earlier decisions haven't reached GitHub yet.` : ""))
         + (total ? reviewState.previewNote : ""));
     const acceptBtn = dlg.querySelector("#fourfilter-review-accept");
@@ -1715,23 +1752,31 @@ async function acceptAllRemaining() {
                     batch: f.batch,
                     decidedAt,
                     accepted: accepted.filter(c => c.batch === f.batch).map(c => c.id),
-                    rejected: rejected.filter(c => c.batch === f.batch).map(c => ({ id: c.id, hash: c.hash, unsure: !!c.unsure, ...(c.check ? { check: true } : {}) }))
+                    rejected: rejected.filter(c => c.batch === f.batch).map(c => ({ id: c.id, hash: c.hash, unsure: !!c.unsure, ...(c.check ? { check: true } : {}), ...(c.held ? { held: true } : {}) }))
                 }
             });
         }
         storePendingFeedback(queue);
         log(`Step 3: ${reviewState.files.length} batch(es) of decisions stored locally; uploading`);
 
-        // The decisions are safe in the queue now, so the review screen can be cleared.
-        reviewState.rejected = new Set();
-        GM_setValue("reviewRejected", []);
-        reviewState.checkYes = new Set();
-        GM_setValue("reviewCheckYes", []);
+        // The decisions are safe in the queue now, so the review screen can be cleared. Only the clicks
+        // on these batches are forgotten: clicks on batches that weren't on this screen (a bigger screen
+        // earlier) stay for when they come back.
+        const done = new Set(reviewState.items.map(c => c.id));
+        reviewState.rejected = new Set([...reviewState.rejected].filter(id => !done.has(id)));
+        GM_setValue("reviewRejected", [...reviewState.rejected]);
+        reviewState.checkYes = new Set([...reviewState.checkYes].filter(id => !done.has(id)));
+        GM_setValue("reviewCheckYes", [...reviewState.checkYes]);
+        const waiting = reviewState.waiting;
         reviewState.items = [];
         reviewState.files = [];
+        reviewState.waiting = 0;
         renderReview();
 
-        summary = `Added ${added} hashes` + (covered ? ` (${covered} were already on your list)` : "") + ` (${hidden} posts on this page hidden).`;
+        summary = `Added ${added} hashes` + (covered ? ` (${covered} were already on your list)` : "") + ` (${hidden} posts on this page hidden).` +
+            (waiting ? ` ${waiting} batch${waiting === 1 ? "" : "es"} still waiting: "Next batches" shows the next screen.` : "");
+        const nextBtn = dlg.querySelector("#fourfilter-review-next");
+        if (nextBtn) nextBtn.style.display = waiting ? "" : "none";
         setReviewStatus(`${summary} Saving your decisions to GitHub…`);
         updateRetryButton();
         const result = await flushPendingFeedback(msg => setReviewStatus(`${summary} ${msg}`));
@@ -1766,6 +1811,7 @@ function buildReviewUI() {
         <div id="fourfilter-review-grid"></div>
         <div class="fourfilter-review-actions">
             <button type="button" id="fourfilter-review-accept">Accept all remaining</button>
+            <button type="button" id="fourfilter-review-next" style="display:none">Next batches</button>
             <button type="button" id="fourfilter-review-retry" style="display:none">Retry saving</button>
         </div>
         <div id="fourfilter-review-hover"><img alt=""><div class="fourfilter-hover-caption"></div></div>
@@ -1774,6 +1820,7 @@ function buildReviewUI() {
     dlg.querySelector(".fourfilter-review-close").addEventListener("click", () => dlg.close());
     dlg.addEventListener("close", hideReviewHover);
     dlg.querySelector("#fourfilter-review-accept").addEventListener("click", acceptAllRemaining);
+    dlg.querySelector("#fourfilter-review-next").addEventListener("click", openReview);
     dlg.querySelector("#fourfilter-review-retry").addEventListener("click", retrySaving);
 
     const settingsBtn = document.querySelector("#fourfilter-settings-btn");

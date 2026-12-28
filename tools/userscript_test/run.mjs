@@ -3,7 +3,8 @@
 // bypass CORS), and a stand-in for GitHub.
 //   python3 tools/userscript_test/make_fixture.py /tmp/ut && node tools/userscript_test/run.mjs /tmp/ut
 // Checks: thumbnails are hashed and nothing else is requested; listed hashes hide their posts; the review
-// screen (order, one tile per click, several batches in one commit); your decisions (hide button,
+// screen (order, one tile per click, several batches in one commit, archive fallback on hover, a backlog in
+// screens of at most reviewChunk images, held-back checks); your decisions (hide button,
 // un-filter, Remove hash, undo) are queued and saved; the list sync (first-sync safety, "left off",
 // removed hashes stay off, fresh install).
 import fs from 'node:fs';
@@ -212,6 +213,63 @@ let pageHashes;
         `both batches saved in one commit (${git.commits.map(c => c.message).join('; ')})`);
     const list = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
     check(list.length === 6, `the 6 accepted hashes went on the list, the spot check you clicked included (${list.length})`);
+    await ctx.close();
+}
+
+// ---- run 6b: a backlog in screens (settings.reviewChunk): oldest whole batches first, Accept saves only
+// those, clicks on batches not shown are kept; held-back checks have their own group and start left off
+{
+    const cand = (batch, n, extra) => ({ id: `${batch}-${n}`, hash: (n.toString(16).padStart(2, '0') + batch.slice(-2) + 'c').repeat(13).slice(0, 64), md5: [`m${batch}-${n}==`],
+        board: 'pol', thread: 1, post: 1000 + n, tim: 910000 + n, ext: '.jpg', unsure: false, ...extra });
+    const B1 = '20261226-000001', B2 = '20261226-000002', B3 = '20261226-000003';
+    repoFiles[`candidates/${B3}.json`] = JSON.stringify({ batch: B3, candidates: [cand(B3, 1, { score: 0.99 }), cand(B3, 2, { score: 0.95 })] });
+    repoFiles[`candidates/${B1}.json`] = JSON.stringify({ batch: B1, candidates: [cand(B1, 1, { score: 0.99 }), cand(B1, 2, { score: 0.9 }),
+        cand(B1, 3, { score: 0.3, check: true, held: true })] });
+    repoFiles[`candidates/${B2}.json`] = JSON.stringify({ batch: B2, candidates: [cand(B2, 1, { score: 0.99 }), cand(B2, 2, { score: 0.97 }), cand(B2, 3, { score: 0.6, unsure: true })] });
+    const commitsBefore = git.commits.length, putsBefore = git.puts.length;
+    const ctx = await freshContext();
+    // A rejection clicked on a B2 tile earlier (on a bigger screen) must survive saving the screen without B2.
+    const st = { settings: { githubRepo: 'FC12322221/4filter', githubToken: 'test-token', filterKey: 'test-passphrase', reviewChunk: 5 },
+                 reviewRejected: [`${B2}-2`, '20261224-000009-1'] }; // the second: a batch decided elsewhere
+    const pg = await ctx.newPage();
+    await pg.route('https://boards.4chan.org/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: page4chan() }));
+    await pg.route('https://i.4cdn.org/**', r => r.fulfill({ status: 404 }));
+    await pg.goto('https://boards.4chan.org/pol/thread/1');
+    await pg.evaluate(GM_SHIM(st));
+    await pg.addScriptTag({ content: USERSCRIPT });
+    await pg.waitForFunction(() => /3 batches to review/.test(document.querySelector('#fourfilter-review-btn')?.textContent || ''), null, { timeout: 30000 });
+    await pg.evaluate(() => openReview());
+    await pg.waitForFunction(() => document.querySelectorAll('.fourfilter-tile').length > 0 && !/Loading/.test(document.querySelector('#fourfilter-review-status').textContent), null, { timeout: 30000 });
+    const s1 = await pg.evaluate(() => ({ batches: reviewState.files.map(f => f.batch), waiting: reviewState.waiting, tiles: document.querySelectorAll('.fourfilter-tile').length,
+        status: document.querySelector('#fourfilter-review-status').textContent,
+        held: [...document.querySelectorAll('.fourfilter-tile.check')].map(t => ({ label: t.querySelector('.fourfilter-c')?.textContent, off: t.classList.contains('rejected') })),
+        groups: [...document.querySelectorAll('.fourfilter-review-group')].map(g => g.textContent) }));
+    check(s1.batches.join() === B1 && s1.waiting === 2 && s1.tiles === 3 && /2 more wait for the next screen/.test(s1.status),
+        `a screen of at most 5 images holds only the oldest batch (${s1.batches.join(' ')}; ${s1.waiting} waiting; "${s1.status.slice(0, 90)}")`);
+    const stale = await pg.evaluate(() => GM_getValue('reviewRejected', []));
+    check(stale.join() === `${B2}-2`, `a remembered click on a batch no longer waiting was dropped, the one on ${B2} kept (${stale.join(' ')})`);
+    check(s1.held.length === 1 && s1.held[0].label === 'held' && s1.held[0].off && s1.groups.some(g => /^Held back/.test(g)),
+        'a held-back check is labelled "held", in its own group, and starts left off the list');
+    await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile')].find(t => !t.classList.contains('check')).click()); // reject B1's first non-check tile
+    await pg.evaluate(() => acceptAllRemaining());
+    await pg.waitForFunction(() => !feedbackFlush && loadPendingFeedback().length === 0, null, { timeout: 30000 });
+    const fb1 = JSON.parse(repoFiles[`feedback/${B1}.json`] || 'null');
+    const after1 = await pg.evaluate(() => ({ next: document.querySelector('#fourfilter-review-next').style.display !== 'none', kept: GM_getValue('reviewRejected', []) }));
+    check(!!fb1 && !repoFiles[`feedback/${B2}.json`] && !repoFiles[`feedback/${B3}.json`] && git.commits.length - commitsBefore + git.puts.length - putsBefore === 1 && // one batch: one PUT
+        fb1.accepted.length === 1 && fb1.rejected.length === 2 && fb1.rejected.some(r => r.held && r.check) && after1.next && after1.kept.join() === `${B2}-2`,
+        `Accept saved only that batch (1 accepted, 2 rejected, the held check marked held), kept the click on ${B2}, and offers "Next batches"`);
+    await pg.click('#fourfilter-review-next');
+    await pg.waitForFunction(b => reviewState.files.length === 2 && document.querySelectorAll('.fourfilter-tile').length === 5, B2, { timeout: 30000 });
+    const s2 = await pg.evaluate(() => ({ batches: reviewState.files.map(f => f.batch), waiting: reviewState.waiting,
+        rejected: reviewState.items.filter(isRejected).map(c => c.id) }));
+    check(s2.batches.join() === `${B2},${B3}` && s2.waiting === 0 && s2.rejected.join() === `${B2}-2`,
+        `"Next batches" shows the next ${s2.batches.length} (5 images fit), with the earlier click on ${B2} still there`);
+    await pg.evaluate(() => acceptAllRemaining());
+    await pg.waitForFunction(() => !feedbackFlush && loadPendingFeedback().length === 0, null, { timeout: 30000 });
+    const fb2 = JSON.parse(repoFiles[`feedback/${B2}.json`] || 'null'), fb3 = JSON.parse(repoFiles[`feedback/${B3}.json`] || 'null');
+    const left = await pg.evaluate(() => ({ rej: GM_getValue('reviewRejected', []), next: document.querySelector('#fourfilter-review-next').style.display !== 'none' }));
+    check(!!fb2 && !!fb3 && fb2.rejected.map(r => r.id).join() === `${B2}-2` && fb3.accepted.length === 2 && left.rej.length === 0 && !left.next,
+        'the second screen saved the other two batches; nothing left waiting');
     await ctx.close();
 }
 

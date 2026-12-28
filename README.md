@@ -10,7 +10,10 @@ A userscript and a small pipeline for filtering recurring images on 4chan by per
   them for review. **`model/score.py`** then clears the obvious non-matches with a small classifier
   on image embeddings and lays the rest out as numbered contact sheets on the `data` branch.
 - Contact sheets are reviewed (`record_review.mjs`), the picks are confirmed in the userscript, and
-  the decisions in `feedback/` retrain the classifier.
+  the decisions in `feedback/` retrain the classifier. "Not sure" picks the model scores under 0.5 (and
+  any pick under 0.5 on a trial board) are held back from the review screen, with 1 in 5 sent as checks
+  (`unsureMinScore`, `trialMinScore`, `heldBackCheckRate`). The review screen takes the oldest batches
+  first, up to its "images at a time" setting, so a backlog can be worked through a screen at a time.
 - Without a reviewer: with `autoReview.enabled` in `config.json`, each collect run records the model's
   own picks (`auto_review.mjs`: score >= `flagAt` flagged, >= `unsureAt` "not sure") for the review
   screen. Only your decisions on those become labels, and passed-over tiles count as negatives only
