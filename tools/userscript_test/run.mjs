@@ -194,6 +194,16 @@ let pageHashes;
     await pg.waitForFunction(() => [...document.querySelectorAll('.fourfilter-tile img')].filter(i => i.src.startsWith('data:image/')).length === 2, null, { timeout: 10000 }).catch(() => {});
     const shown = await pg.evaluate(() => [...document.querySelectorAll('.fourfilter-tile img')].filter(i => i.src.startsWith('data:image/')).map(i => i.src));
     check(shown.length === 2 && shown.every(u => u === shown[0]) && shown[0].length > 100, 'thumbnails gone from 4chan: both stored previews (old enc1 and new enc2 format) decrypted and shown');
+    // Full image gone from 4chan: the hover falls back to the archive that keeps /pol/'s full images.
+    const archiveAsked = [];
+    await pg.route('https://archive.4plebs.org/**', r => { archiveAsked.push(r.request().url());
+        return r.fulfill({ status: 200, contentType: 'image/jpeg', body: fs.readFileSync(path.join(FIX, '1000s.jpg')) }); });
+    await pg.evaluate(() => showReviewHover(reviewState.items.find(c => c.id === '20261225-000001-1')));
+    await pg.waitForFunction(() => { const i = document.querySelector('#fourfilter-review-hover img'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 10000 }).catch(() => {});
+    const hoverSrc = await pg.evaluate(() => document.querySelector('#fourfilter-review-hover img')?.src || '');
+    check(hoverSrc === 'https://archive.4plebs.org/pol/full_image/900001.jpg' && archiveAsked.length === 1,
+        `full image gone from 4chan: the hover shows the archive's copy (${hoverSrc})`);
+    await pg.evaluate(() => hideReviewHover());
     await pg.evaluate(() => acceptAllRemaining());
     await pg.waitForFunction(() => !feedbackFlush && loadPendingFeedback().length === 0, null, { timeout: 30000 });
     const fb1 = JSON.parse(repoFiles['feedback/20261225-000001.json'] || 'null'), fb2 = JSON.parse(repoFiles['feedback/20261225-000002.json'] || 'null');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.7.1
+// @version      2.8.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -608,7 +608,9 @@ function showPanelHover(item) {
         document.body.appendChild(box);
     }
     const img = box.querySelector("img");
-    const sources = [item.full, item.src].filter(Boolean);
+    // 4chan's full image, else an archive's copy of it (see FULL_IMAGE_ARCHIVES), else the thumbnail.
+    const m = (item.full || "").match(/\/\/i\.4cdn\.org\/(\w+)\/(\d+)(\.(?:jpe?g|png|gif|webp))$/i);
+    const sources = [item.full, ...(m ? archiveFullImageUrls(m[1], m[2], m[3]) : []), item.src].filter(Boolean);
     let i = 0;
     img.onerror = () => { if (++i < sources.length) img.src = sources[i]; };
     img.src = sources[0];
@@ -1514,13 +1516,39 @@ async function openReview() {
     }
 }
 
-// Large preview while hovering a tile: full image, else 4chan thumbnail, else stored preview.
+// Archives that keep full-size images, by board: each archive's "files" list in 4chan X's
+// src/Archive/archives.json (github.com/ccd0/4chan-x, the list 4chan X itself redirects with), copied
+// 2026-12-28. The 4plebs credits page (archive.4plebs.org/_/articles/credits/) points to the same
+// archives but was last updated in 2017 and still lists dead ones. Every archive here serves
+// https://<domain>/<board>/full_image/<tim><ext> (the URL 4chan X builds), which redirects to the image.
+// Order within a board: the order of that list. Plain <img> loads, so no @connect is needed.
+const FULL_IMAGE_ARCHIVES = {
+    "archive.4plebs.org": ["adv", "f", "hr", "mlpol", "mo", "o", "pol", "s4s", "sp", "tg", "trv", "tv", "x"],
+    "warosu.org": ["3", "biz", "cgl", "ck", "diy", "fa", "ic", "jp", "lit", "sci", "vr", "vt"],
+    "desuarchive.org": ["a", "aco", "an", "c", "cgl", "co", "d", "fit", "g", "his", "int", "k", "m", "mlp", "mu", "q", "qa", "r9k", "tg", "trash", "vr"],
+    "boards.fireden.net": ["cm", "co", "ic", "sci", "vip", "y"],
+    "arch.b4k.dev": ["qb", "v", "vg", "vm", "vmg", "vp", "vrpg", "vst"],
+    "archived.moe": ["can", "cock", "con", "fap", "fitlit", "gd", "mlpol", "mo", "mtv", "outsoc", "po", "q", "qb", "qst", "spa", "vint", "vip"],
+    "thebarchive.com": ["b", "bant"],
+    "archiveofsins.com": ["h", "hc", "hm", "i", "lgbt", "r", "s", "soc", "t", "u"],
+    "archive.palanq.win": ["bant", "c", "e", "i", "n", "news", "out", "p", "pw", "qst", "toy", "vip", "vp", "vt", "w", "wg", "wsr"],
+    "eientei.xyz": ["3", "i", "sci", "xs"]
+};
+const archiveFullImageUrls = (board, tim, ext) => Object.entries(FULL_IMAGE_ARCHIVES)
+    .filter(([, boards]) => boards.includes(board))
+    .map(([domain]) => `https://${domain}/${board}/full_image/${tim}${ext}`);
+
+// Large preview while hovering a tile: full image from 4chan, else from an archive that keeps full
+// images for that board, else 4chan's thumbnail, else the stored preview.
 function showReviewHover(c) {
     const box = document.querySelector("#fourfilter-review-hover");
     if (!box) return;
     const img = box.querySelector("img");
     const sources = [];
-    if (c.tim && c.ext && /^\.(jpe?g|png|gif|webp)$/i.test(c.ext)) sources.push(`https://i.4cdn.org/${c.board}/${c.tim}${c.ext}`);
+    if (c.tim && c.ext && /^\.(jpe?g|png|gif|webp)$/i.test(c.ext)) {
+        sources.push(`https://i.4cdn.org/${c.board}/${c.tim}${c.ext}`);
+        sources.push(...archiveFullImageUrls(c.board, c.tim, c.ext));
+    }
     if (c.tim) sources.push(`https://i.4cdn.org/${c.board}/${c.tim}s.jpg`);
     if (c.preview) sources.push(c.preview);
     if (!sources.length) return;
