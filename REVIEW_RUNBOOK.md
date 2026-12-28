@@ -106,7 +106,11 @@ more tiles at 0.98 or above (look at those tiles again; if passing them is right
 `reviews/<batch-id>.json` and `candidates/<batch-id>.json` and prints one line. Expect these in that line:
 flags on tiles the model scores under 0.5 are recorded as "not sure" (`flagMinScore` in `config.json`);
 tiles you passed that the model scores 0.8 or more go to the owner as "not sure", marked as the model's
-call; about 1 in 100 passed tiles go to him as spot checks. If he has already decided a batch, new picks go
+call; about 1 in 100 passed tiles go to him as spot checks. Your own "not sure" picks on tiles the model
+scores under 0.5, and any pick under 0.5 on a trial board, are held back from his screen (he rejected
+56% of those from 12-25 to 12-28; `unsureMinScore`, `trialMinScore` in `config.json`): they stay in your
+review, and about 1 in 5 of them go to him as checks marked "held". Still mark them as you judge them:
+don't flag a tile to get it past this. If he has already decided a batch, new picks go
 to `candidates/<batch-id>-added.json`, which is normal. Add `--reviewer <your name>` (Grok: `--reviewer grok`)
 to the command so the owner's track record shows each reviewer separately (`TRANSITION.md`); the name
 `model` is reserved for the model-only review.
@@ -130,7 +134,8 @@ Add only `reviews/` and `candidates/`: never `git add -A`, never anything under 
 of sheets in the batch, second look listed and changed, images the model cleared, checks kept and how many
 of those you flagged), images still queued, the established boards, the trial-board table with the
 excludeBoards and boards candidates, and the eval line with any models waiting for labels. Leave the eval
-line out if the eval branch doesn't exist. `ab_report.mjs` prints the three lines to include. Add the number
+line out if the eval branch doesn't exist. `ab_report.mjs` prints the lines to include (three, and a fourth on
+held-back picks once there are any). Add the number
 of sheets you viewed in each batch and the line on other templates yourself. If any tile appears to show
 sexual content involving a minor, give its batch and tile number in the summary, so the owner can remove it
 from the repository and report it.

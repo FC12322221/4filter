@@ -109,7 +109,7 @@ for (const f of files('reviews')) {
     p.batches++;
     const decision = fb.get(f);
     const accepted = new Set(decision?.accepted || []);
-    const cands = (c?.candidates || []).filter(k => !k.unsure && (!BOARD || k.board === BOARD));
+    const cands = (c?.candidates || []).filter(k => !k.unsure && !k.check && (!BOARD || k.board === BOARD)); // checks aren't picks
     if (BOARD) p.reviewed += cands.length; else p.reviewed += r.reviewed;
     p.flagged += cands.length;
     if (decision) { p.decided += cands.length; p.accepted += cands.filter(k => accepted.has(k.id)).length; }

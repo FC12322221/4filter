@@ -10,6 +10,8 @@
 // so a reviewer's miss reaches the owner instead of quietly becoming a negative label and a
 // "passed over" hash. If the owner has already decided this batch (feedback/<batch>.json exists), new
 // picks go to candidates/<batch>-added.json, which his review screen shows as a batch of its own.
+// "Not sure" picks of the kinds he rejects more often than not are held back from his screen (see
+// "held back" below); a sample of them still goes to him as checks.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -81,11 +83,34 @@ const routeAt = CONFIG.routeToOwnerScore ?? 0.8;
 const routed = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && (it.score ?? 0) >= routeAt).map(it => it.n);
 unsure.push(...routed);
 
+// Random samples below depend only on the batch and tile number, so recording a batch again picks the same.
+const unit = s => crypto.createHash('sha256').update(s).digest().readUInt32BE(0) / 2 ** 32;
+
+// ---- held back: "not sure" picks the owner rejects more often than not stay off his screen.
+// On his decisions of 2026-12-25 to 12-28 (81 batches, 2,834 picks) he rejected 208 of the 373 picks
+// that were either the reviewer's own "not sure" on a tile the model scores under 0.5, or any pick
+// under 0.5 on a trial board (56%), against 150 of the other 2,461 (6.1%). Those picks were most of the
+// rise in rejected picks from about 3% a day before 12-25 to 12-16% after. A flag under 0.5 on an
+// established board is not held back: he accepted 78% of those.
+// Held-back picks stay in the review's "not sure" list, so they get no label and a near-copy can come
+// back for review; they just don't go to his screen. A random 1 in 5 (heldBackCheckRate) still goes,
+// marked held: left off his list unless he clicks it, so his answers measure what holding them back
+// misses (ab_report.mjs). config unsureMinScore and trialMinScore (0.5); 0 turns each rule off.
+// Not applied to a model-only review (auto_review.mjs): its "not sure" band is set by autoReview.unsureAt.
+const established = new Set(CONFIG.boards || []);
+const unsureMin = CONFIG.unsureMinScore ?? 0.5, trialMin = CONFIG.trialMinScore ?? 0.5;
+const held = reviewer === 'model' ? [] : unsure.filter(n => {
+    const it = byN.get(n), s = it.score;
+    if (s == null || routed.includes(n)) return false;
+    if (!capped.includes(n) && s < unsureMin) return true;       // the reviewer's own "not sure"
+    return established.size > 0 && !established.has(it.board) && s < trialMin; // trial board, flags included
+});
+const heldRate = CONFIG.heldBackCheckRate ?? 0.2;
+const heldChecks = held.filter(n => unit(`held:${batch}-${n}`) < heldRate);
+
 // ---- spot checks: a random sample of the tiles the reviewer passed over goes to the owner, marked as
 // such and rejected unless he clicks it, so his answers measure (and correct) the reviewer's misses.
-// The sample depends only on the batch and tile number, so recording a batch again picks the same.
 const spotRate = CONFIG.spotCheckRate ?? 0.01;
-const unit = s => crypto.createHash('sha256').update(s).digest().readUInt32BE(0) / 2 ** 32;
 const spotChecks = manifest.items.filter(it => !flagged.includes(it.n) && !unsure.includes(it.n) && unit(`${batch}-${it.n}`) < spotRate).map(it => it.n);
 
 // Second look (model/second_look.py): which of the tiles it listed got a different answer from the
@@ -118,19 +143,22 @@ const trend = {
 fs.writeFileSync(path.join(ROOT, 'reviews', batch + '.json'), JSON.stringify({
     batch, reviewed: manifest.items.length, flagged, unsure, reviewedAt: new Date().toISOString(), ...(reviewer ? { reviewer } : {}), ...trend,
     ...(routed.length ? { routedToOwner: routed } : {}), ...(capped.length ? { lowScoreToUnsure: capped } : {}), ...(spotChecks.length ? { spotChecks } : {}),
+    ...(held.length ? { heldBack: held } : {}), ...(heldChecks.length ? { heldChecks } : {}),
     ...(dupAnswers.length ? { dupAnswers } : {}), ...(secondLook ? { secondLook } : {}),
 }, null, 1));
+// A held-back pick sent as a check goes as a check, not as "not sure": left off unless he clicks it.
 const candidate = n => {
-    const it = byN.get(n);
+    const it = byN.get(n), heldCheck = heldChecks.includes(n);
     return {
         id: `${batch}-${n}`, hash: it.hash, md5: [it.md5, ...(it.alsoMd5 || [])],
         board: it.board, thread: it.thread, post: it.post, tim: it.tim, ext: it.ext,
-        unsure: unsure.includes(n), ...(routed.includes(n) ? { model: true } : {}), ...(spotChecks.includes(n) ? { check: true } : {}),
+        unsure: unsure.includes(n) && !heldCheck, ...(routed.includes(n) ? { model: true } : {}),
+        ...(spotChecks.includes(n) || heldCheck ? { check: true } : {}), ...(heldCheck ? { held: true } : {}),
         ...(it.score != null ? { score: it.score } : {}), ...(it.h2 ? { hash2: it.h2 } : {}),
         preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
     };
 };
-const picks = [...flagged, ...unsure, ...spotChecks];
+const picks = [...flagged, ...unsure.filter(n => !held.includes(n)), ...spotChecks, ...heldChecks];
 const candPath = path.join(ROOT, 'candidates', batch + '.json');
 const decided = fs.existsSync(path.join(ROOT, 'feedback', batch + '.json'));
 let note = '';
@@ -153,5 +181,6 @@ if (decided && fs.existsSync(candPath)) {
 console.log(`${batch}: ${manifest.items.length} reviewed, ${flagged.length} flagged, ${unsure.length} not sure` +
     (routed.length ? ` (${routed.length} of them passed over but scored >= ${routeAt} by the model: sent to the owner)` : '') +
     (capped.length ? `; ${capped.length} flag(s) on tiles scored under ${flagMin} recorded as not sure (${capped.join(',')})` : '') +
+    (held.length ? `; ${held.length} not-sure pick(s) held back from the owner (${held.join(',')}), ${heldChecks.length} of them sent as checks` : '') +
     (spotChecks.length ? `; ${spotChecks.length} passed-over tile(s) sent to the owner as spot checks` : '') +
     (secondLook ? `; second look changed ${secondLook.changed.length} of ${secondLook.listed.length}` : '') + note);

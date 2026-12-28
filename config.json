@@ -69,6 +69,9 @@
   "routeToOwnerScore": 0.8,
   "autoReview": {"enabled": false, "flagAt": 0.8, "unsureAt": 0.4, "negativeBelow": 0.1},
   "flagMinScore": 0.5,
+  "unsureMinScore": 0.5,
+  "trialMinScore": 0.5,
+  "heldBackCheckRate": 0.2,
   "spotCheckRate": 0.01,
   "clearedMaxScore": 0.5
 }

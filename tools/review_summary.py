@@ -59,7 +59,9 @@ def batches(data, ids):
         audits = [it['n'] for it in m['items'] if it.get('audit')]
         flagged = set(r.get('flagged', []))
         sl = r.get('secondLook')
-        print(f"  {bid}: {r.get('reviewed')} reviewed, {len(flagged)} flagged, {len(r.get('unsure', []))} not sure, "
+        held = r.get('heldBack', [])
+        print(f"  {bid}: {r.get('reviewed')} reviewed, {len(flagged)} flagged, {len(r.get('unsure', []))} not sure"
+              + (f" ({len(held)} held back from the owner, {len(r.get('heldChecks', []))} of them sent as checks)" if held else '') + ", "
               f"{len(m.get('sheets', []))} sheet(s); second look "
               + (f"{len(sl.get('listed', []))} listed, {len(sl.get('changed', []))} changed" if sl else 'not recorded')
               + f"; model cleared {model.get('autoCleared', '?')} without review, kept {len(audits)} as checks, "
