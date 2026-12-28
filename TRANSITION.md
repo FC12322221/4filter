@@ -121,6 +121,8 @@ So they aren't redone or mistaken for something older:
 - Claude's scheduled review prompt and part 2 of `REVIEW_RUNBOOK.md`, with the owner's approval: the HARD
   RULE's last clause now reads "do not leave any tile without a decision" (was "without a flagged or unsure
   decision", which read literally told the reviewer to flag or mark "not sure" every tile).
+- Same, step 6: "Include the lines printed by `node ab_report.mjs`" (was "the three lines"), so the summary
+  also carries the fourth line on held-back picks once there are any.
 
 ## Rules the owner has set
 
