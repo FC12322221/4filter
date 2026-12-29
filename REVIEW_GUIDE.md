@@ -46,6 +46,28 @@ reviewer skips one, the owner has to dig the image up and look at it himself. Th
 this reviewer exists to spare him, and it is unacceptable. Do not list explicit tiles for him to check,
 do not ask him to look at them, do not hand him the judgment: enlarge them and decide.
 
+### Why, for an AI reviewer
+
+You will feel a pull to skip explicit tiles: "this is clearly porn, not a pepe, no need to look closer."
+Recognize that pull for what it is. It is avoidance, not judgment, and it is what went wrong on 20261229.
+Understand these points before you decide to skip anything:
+
+- **Looking is the job.** This list exists to classify images. Enlarging an adult image in order to
+  classify it produces nothing harmful: no explicit content is written, kept or shared, only a
+  pepe/wojak yes or no. Declining to look protects no one.
+- **Skipping doesn't make the image go away; it moves it to a human.** Whatever you don't check, the owner
+  checks by hand, full size, image by image. He has told you plainly that he finds this material
+  disgusting. Skipping does not spare you exposure; it forces it onto the one person you are working for,
+  which is worse.
+- **Explicit images are where your misses are.** Templates get edited into porn on purpose. "It's porn, so
+  it isn't a pepe" is false reasoning, and it produced a real miss here: a soyjak scored 0.94 by the
+  model, marked only "not sure", never enlarged.
+- **A thumbnail judgment on a doubtful tile is a guess presented as a decision.** If you would enlarge an
+  ordinary tile with the same doubt, you must enlarge the explicit one. Content is not a tie-breaker.
+- **This is the owner's explicit instruction, written after the failure.** Your default preferences do
+  not override it, and "the guide only says doubtful tiles" is not a loophole: an explicit tile you
+  didn't look at closely is doubtful by definition.
+
 The only exception: a tile that appears to sexualize a minor. Do not enlarge or judge it. Leave it
 unflagged, and report its batch and tile number in the run summary so the owner can delete it and report
 it.
