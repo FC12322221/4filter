@@ -41,11 +41,17 @@ once an image it stands for is known, and keeps filtering as before until then:
 - with your OK: any other old-hash match is put in `transfers/pending.json` on the `data` branch, one image
   per old hash, shown in the userscript's "Old hashes waiting" screen; Transfer in the corner pop-up does the
   same from your own browsing. "Wrong" keeps the old hash and waits for its next match.
+- from archives: each run looks up about 30 files from your MD5 list by MD5 on desuarchive.org (the one
+  archive that answered searches and served thumbnails from GitHub Actions in a 2026-12-29 test; 4plebs,
+  archived.moe and thebarchive sent Cloudflare challenges, palanq and b4k refused thumbnails). A found
+  thumbnail counts like an image the collector saw: an old hash within 4 moves, one at 5-15 waits for your
+  OK. `state/archive_lookup.json` is keyed by a keyed hash of each MD5, so it doesn't show your list.
 
 A near-flat image (quality under `newHashMinQuality`, 50) never matches by the new hash, so its old hash
 stays. The `data` branch has `lists/hashes.txt` (old hashes still live), `lists/hashes2.txt` (the new list),
 `lists/transferred.txt` ("old new" pairs: the userscript drops an old hash once its new one is on its
-list), `lists/legacy-archive.txt` and `data/legacy-archive.txt` on main (every old hash, moved or not),
+list), `lists/legacy-archive.txt` and `data/legacy-archive.txt` on main (every old hash, moved or not,
+including the 812 that were only in the owner's browser on 2026-12-29),
 `transfers/progress.json` (counts by how they moved, waiting for you, not matched yet) and, after 60
 days, `transfers/unseen.txt` (old hashes no image has matched, for you to decide on). The collector
 treats a match by either as already filtered. Nothing trains on old-hash matches.

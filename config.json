@@ -77,5 +77,6 @@
   "newHashMinQuality": 50,
   "md5ListMoveDistance": 4,
   "archiveProbe": false,
+  "archiveLookup": { "enabled": true, "sites": ["desuarchive.org"], "perRun": 30, "budgetSeconds": 90, "gapMs": 1500 },
   "clearedMaxScore": 0.5
 }

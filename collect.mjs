@@ -961,6 +961,81 @@ async function archiveProbe() {
     log(`archive probe: ${Object.entries(out.archives).map(([s, r]) => `${s} ${r.found}/${out.files} found (${JSON.stringify(r.statuses)})`).join('; ')}`);
 }
 
+/* ------------------------------------------------------------------ archives: the files on your MD5 list */
+// The images behind old hashes nobody has posted since: files on your MD5 list ("auto" lines first: they
+// include your × presses, which made old hashes), looked up by MD5 in an archive's search, a few per run
+// (config archiveLookup: sites, perRun, budgetSeconds, gapMs between requests). Only desuarchive.org: in
+// the 2026-12-29 probe from GitHub Actions it was the one archive that answered searches and served
+// thumbnails; a site that stops answering with JSON is left alone for the rest of the run. A found
+// thumbnail is hashed like any image: an old hash on the live list within md5ListMoveDistance (4) moves to
+// the new hash, one at 5-15 waits for your OK. Nothing names the file in public: state/archive_lookup.json
+// is keyed by a keyed hash of the MD5 (FILTER_KEY), waiting images from here carry no MD5, board or post,
+// and stats._archiveLookup holds totals only.
+async function archiveLookup(page) {
+    const cfg = CONFIG.archiveLookup || {};
+    const { createHmac } = await import('node:crypto');
+    const key = md5 => createHmac('sha256', process.env.FILTER_KEY || '').update(md5).digest('base64url').slice(0, 16);
+    const st = readJson(statePath('archive_lookup.json'), { done: {} });
+    const order = [...[...md5List.auto].map(m => [0, key(m), m]), ...[...md5List.own].filter(m => !md5List.auto.has(m)).map(m => [1, key(m), m])]
+        .filter(([, k]) => !st.done[k]).sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : 1));
+    const sites = (cfg.sites || ['desuarchive.org']).map(x => /^https?:\/\//.test(x) ? x : `https://${x}`);
+    const tally = st.tally ||= { lookedUp: 0, found: 0, moved: 0, waiting: 0, coveredAlready: 0, noMatch: 0, thumbFailed: 0 };
+    const bySite = st.sites ||= {};
+    const t0 = Date.now(), budget = (cfg.budgetSeconds ?? 90) * 1000, gap = cfg.gapMs ?? 1500;
+    const quiet = new Set(); // stopped answering with JSON this run
+    let n = 0;
+    for (const [, k, md5] of order) {
+        if (n >= (cfg.perRun ?? 30) || Date.now() - t0 > budget || quiet.size === sites.length) break;
+        n++;
+        let outcome = 'n'; // not found
+        for (const site of sites) {
+            if (quiet.has(site)) continue;
+            const s = bySite[site] ||= { asked: 0, found: 0, thumbs: 0, thumbFailed: 0, notJson: 0 };
+            await sleep(gap);
+            let j = null;
+            s.asked++;
+            try {
+                const r = await fetch(`${site}/_/api/chan/search/?image=${encodeURIComponent(md5)}`, { headers: HEADERS, signal: AbortSignal.timeout(20000) });
+                const text = await r.text();
+                try { j = JSON.parse(text); } catch { s.notJson++; quiet.add(site); continue; }
+            } catch { continue; }
+            let thumb = null;
+            (function walk(v) { if (!thumb && v && typeof v === 'object') { if (typeof v.thumb_link === 'string' && /^https?:\/\//.test(v.thumb_link)) thumb = v.thumb_link; else Object.values(v).forEach(walk); } })(j);
+            if (!thumb) continue;
+            s.found++;
+            let buf = null;
+            try {
+                await sleep(gap);
+                const r = await fetch(thumb, { headers: HEADERS, signal: AbortSignal.timeout(20000) });
+                const b = Buffer.from(await r.arrayBuffer());
+                if (r.ok && b[0] === 0xff && b[1] === 0xd8) buf = b;
+            } catch { /* counted below */ }
+            if (!buf) { s.thumbFailed++; outcome = 't'; continue; }
+            s.thumbs++;
+            const res = await page.evaluate(([u, z]) => window.hashAndPreview(u, z), ['data:image/jpeg;base64,' + buf.toString('base64'), CONFIG.previewSize]);
+            outcome = 'f'; // found; no live old hash near it
+            if (matchesV2(res)) { outcome = 'c'; break; }
+            const near = knownEntry(hexToWords(res.hash)), L = near && near.entry;
+            if (!L || near.d > (CONFIG.knownDistance ?? CONFIG.hammingDistance) || !liveLegacySet.has(L) || transfers[L] || (res.q2 ?? 0) < (CONFIG.newHashMinQuality ?? 50)) break;
+            if (near.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: res.h2, how: 'md5list', at: TODAY }; delete transferQueue[L]; outcome = 'm'; }
+            else if (!transferQueue[L]) {
+                transferQueue[L] = { h2: res.h2, q2: res.q2, d1: near.d, md5: 'a:' + k, note: encryptStr('1'), preview: encryptPreview(res.preview), at: TODAY };
+                outcome = 'q';
+            }
+            break;
+        }
+        st.done[k] = outcome;
+        tally.lookedUp++;
+        if (!['n', 't'].includes(outcome)) tally.found++;
+        if (outcome === 'm') tally.moved++; else if (outcome === 'q') tally.waiting++; else if (outcome === 'c') tally.coveredAlready++;
+        else if (outcome === 'f') tally.noMatch++; else if (outcome === 't') tally.thumbFailed++;
+    }
+    st.left = order.length - n;
+    writeJson(statePath('archive_lookup.json'), st);
+    stats._archiveLookup = { ...tally, left: st.left, thisRun: n, sites: bySite };
+    log(`archive lookup: ${n} of your MD5-list files looked up this run (${st.left} left); so far ${tally.found} found, ${tally.moved} old hashes moved, ${tally.waiting} waiting for you`);
+}
+
 /* ------------------------------------------------------------------ trend history */
 
 // state/history.jsonl: one compact line per run, kept for CONFIG.historyMaxRuns runs (default 9000,
@@ -1028,6 +1103,11 @@ async function main() {
         try { await buildSuccessors(page); } catch (e) { log(`new hash: successors failed (${e.message})`); }
         batch = await buildBatch(page);
         phase('hashAndSheets', t0);
+        if (CONFIG.archiveLookup?.enabled) {
+            t0 = Date.now();
+            try { await archiveLookup(page); } catch (e) { log(`archive lookup failed: ${e.message}`); }
+            phase('archiveLookup', t0);
+        }
     } finally {
         await browser.close();
     }

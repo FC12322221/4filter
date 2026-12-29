@@ -22,7 +22,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const f of ['collect.mjs', 'lib/secret.mjs', 'lib/hash2.mjs']) { fs.mkdirSync(path.dirname(path.join(WORK, f)), { recursive: true }); fs.copyFileSync(f === 'collect.mjs' && process.env.COLLECT_MJS ? process.env.COLLECT_MJS : path.join(REPO, f), path.join(WORK, f)); }
 const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'config.json'), 'utf8'));
 Object.assign(cfg, { boards: ['est'], priorityBoards: [], trialAllWorksafe: true, trialCapPerRun: 5, excludeBoards: [], scanBudgetMinutes: 5, quietPolls: 3, quietThreshold: 5 });
-cfg.archiveProbe = false; // never asks real archives from a test
+cfg.archiveProbe = false; cfg.archiveLookup = { enabled: false }; // never asks real archives from a test
 fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(cfg));
 for (const d of ['data', 'feedback', 'candidates', 'reviews']) fs.mkdirSync(path.join(WORK, d), { recursive: true });
 // collect.mjs imports playwright as a module: use the repository's copy, or wherever Node finds it.
@@ -73,6 +73,7 @@ const catalog = b => [{ page: 1, threads: [...boards[b].threads].map(([no, posts
     for (const p of imgs) thumbFile.set(`${b}/${p.tim}`, p.file);
     return { ...posts[0], images: imgs.length - 1, replies: posts.length - 1, last_replies: posts.slice(1).slice(-5) };
 }) }];
+const archiveFiles = new Map(), archiveAsked = [];
 const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     let m;
@@ -84,6 +85,13 @@ const server = http.createServer((req, res) => {
         for (const p of posts) if (p.tim) thumbFile.set(`${m[1]}/${p.tim}`, p.file);
         return res.end(JSON.stringify({ posts: posts.filter(p => !p.filedeleted) }));
     }
+    // A stand-in for a FoolFuuka archive: search by MD5, and its thumbnails.
+    if (u.pathname === '/arch/_/api/chan/search/') {
+        archiveAsked.push(u.searchParams.get('image'));
+        const f = archiveFiles.get(u.searchParams.get('image'));
+        return res.end(JSON.stringify(f == null ? { error: 'No results found.' } : { 0: { posts: [{ num: 1, media: { thumb_link: `${base}/arch/thumb/${f}.jpg` } }] } }));
+    }
+    if ((m = u.pathname.match(/^\/arch\/thumb\/(\d+)\.jpg$/))) { res.setHeader('Content-Type', 'image/jpeg'); return res.end(fs.readFileSync(path.join(IMGDIR, `${m[1]}.jpg`))); }
     if ((m = u.pathname.match(/^\/img\/(\w+)\/(\d+)s\.jpg$/))) {
         const f = thumbFile.get(`${m[1]}/${m[2]}`);
         if (f == null) { res.statusCode = 404; return res.end(); }
@@ -105,6 +113,7 @@ const run = (label, extraEnv = {}) => new Promise((resolve, reject) => {
 });
 const seenKeys = () => new Set(fs.readdirSync(path.join(DATA, 'state/seen')).flatMap(f => fs.readFileSync(path.join(DATA, 'state/seen', f), 'utf8').split('\n').filter(Boolean)));
 const seenSet = () => { const k = seenKeys(); return { has: md5 => k.has(md5.slice(0, 11)), keys: k }; };
+const successors9 = () => JSON.parse(fs.readFileSync(path.join(DATA, 'state/v2_successors.json'), 'utf8'));
 const batches = () => fs.existsSync(path.join(DATA, 'batches')) ? fs.readdirSync(path.join(DATA, 'batches')) : [];
 const manifestMd5s = () => new Set(batches().flatMap(b => JSON.parse(fs.readFileSync(path.join(DATA, 'batches', b, 'manifest.json'), 'utf8')).items.flatMap(i => [i.md5, ...(i.alsoMd5 || [])])));
 
@@ -251,6 +260,25 @@ fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSO
     check(lists('hashes.txt').includes(sent) && !lists('hashes.txt').includes(H('2')), 'an old hash sent from a browser joined the list; one removed earlier (H(2), "don\'t") stayed off');
     const arch = lists('legacy-archive.txt');
     check(arch.includes(firstItem.hash) && arch.includes(secondItem.hash) && arch.includes(H('f')) && arch.includes(sent), `the archive keeps every old hash, moved or not (${arch.length})`);
+    // The archive lookup: an old hash nobody has posted since, whose file is on your MD5 list and in an archive.
+    const newestB = batches().sort().pop(), it = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', newestB, 'manifest.json'), 'utf8')).items.find(i => !successors9()[i.hash]);
+    const file = thumbFile.get(`${it.board}/${it.tim}`);
+    fs.appendFileSync(path.join(WORK, 'data/filters.txt'), it.hash + '\n');
+    fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSON.stringify({ own: [md5Of('copy-of-first'), 'arch-1==', 'arch-2=='], auto: ['arch-3=='] }))));
+    archiveFiles.set('arch-1==', file);
+    const c10 = JSON.parse(fs.readFileSync(path.join(WORK, 'config.json'), 'utf8'));
+    c10.archiveLookup = { enabled: true, sites: [`${base}/arch`], perRun: 30, budgetSeconds: 60, gapMs: 0 };
+    fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(c10));
+    await run('10');
+    const moved10 = JSON.parse(fs.readFileSync(path.join(DATA, 'state/transfers.json'), 'utf8'));
+    const look = fs.readFileSync(path.join(DATA, 'state/archive_lookup.json'), 'utf8'), lj = JSON.parse(look);
+    const al = JSON.parse(fs.readFileSync(path.join(DATA, 'state/stats.json'), 'utf8'))._archiveLookup;
+    check(moved10[it.hash]?.how === 'md5list' && !moved10[it.hash].src && lists('transferred.txt').includes(`${it.hash} ${moved10[it.hash].h2}`) && archiveAsked[0] === 'arch-3==' && archiveAsked.length === 4,
+        `archive lookup: the archive's copy of an MD5-list file matched an old hash nobody had posted since (distance 0): moved; "auto" lines asked first (${archiveAsked.length} asked)`);
+    check(Object.keys(lj.done).length === 4 && !/arch-|=/.test(Object.keys(lj.done).join('')) && !look.includes(md5Of('copy-of-first')) && al.lookedUp === 4 && al.found === 1 && al.moved === 1 && al.left === 0,
+        `nothing it keeps names the files (keyed hashes only); totals in stats: ${JSON.stringify({ lookedUp: al.lookedUp, found: al.found, moved: al.moved, left: al.left })}`);
+    await run('11');
+    check(archiveAsked.length === 4, 'a file looked up once is not asked about again');
 }
 
 server.close();
