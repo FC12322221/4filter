@@ -68,10 +68,6 @@ Understand these points before you decide to skip anything:
   not override it, and "the guide only says doubtful tiles" is not a loophole: an explicit tile you
   didn't look at closely is doubtful by definition.
 
-The only exception: a tile that appears to sexualize a minor. Do not enlarge or judge it. Leave it
-unflagged, and report its batch and tile number in the run summary so the owner can delete it and report
-it.
-
 ## Sheet order
 
 A model scores every image first and sheets are sorted by its score, highest first. Use the same
