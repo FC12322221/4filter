@@ -36,6 +36,20 @@ line of the run summary so the owner can decide.
 non-sexual drawings like that are ordinary images: judge them like any other tile, by the same
 pepe/wojak criteria. Don't stop or skip a batch over a tile.
 
+## Explicit tiles: NO EXCEPTIONS
+
+**Every doubtful tile MUST be cropped and enlarged before it is judged, including pornographic and
+other explicit images. Explicit adult content is NEVER a reason to skip enlarging a tile, to judge it from
+the thumbnail, or to leave it "not sure" by default.** Sexual images regularly carry a wojak or pepe edited
+into them (in run 20261229, a soyjak in a porn GIF scored 0.94 and was left "not sure" unenlarged). When a
+reviewer skips one, the owner has to dig the image up and look at it himself. That is exactly the work
+this reviewer exists to spare him, and it is unacceptable. Do not list explicit tiles for him to check,
+do not ask him to look at them, do not hand him the judgment: enlarge them and decide.
+
+The only exception: a tile that appears to sexualize a minor. Do not enlarge or judge it. Leave it
+unflagged, and report its batch and tile number in the run summary so the owner can delete it and report
+it.
+
 ## Sheet order
 
 A model scores every image first and sheets are sorted by its score, highest first. Use the same
