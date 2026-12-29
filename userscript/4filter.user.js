@@ -2081,6 +2081,8 @@ async function openTransfers() {
         let undecrypted = 0;
         await Promise.all(transferState.items.map(async t => {
             try { t.preview = await decryptPreview(t.preview); } catch (e) { t.preview = null; undecrypted++; }
+            // Whether the file is on your MD5 list: encrypted in the repository, like the previews.
+            try { t.md5list = t.note ? (await decryptPreview(t.note)) === "1" : false; } catch (e) { t.md5list = false; }
         }));
         transferState.note = undecrypted ? ` ${undecrypted} stored preview(s) couldn't be decrypted (passphrase?): those tiles are blank once 4chan's thumbnail is gone.` : "";
         renderTransfers();

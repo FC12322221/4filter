@@ -76,5 +76,6 @@
   "newHashDistance": 32,
   "newHashMinQuality": 50,
   "md5ListMoveDistance": 4,
+  "archiveProbe": true,
   "clearedMaxScore": 0.5
 }

@@ -197,6 +197,8 @@ const successors = readJson(statePath('v2_successors.json'), {});
 const transfers = readJson(statePath('transfers.json'), {});
 const transferQueue = readJson(statePath('transfer_queue.json'), {});      // legacy -> the match waiting for you
 const transferRejected = readJson(statePath('transfer_rejected.json'), {}); // legacy -> MD5s you said were wrong matches
+for (const t of Object.values(transfers)) if (t.how === 'md5list') delete t.src; // never a file name from your MD5 list
+for (const t of Object.values(transferQueue)) if ('md5list' in t) { t.note = encryptStr(t.md5list ? '1' : '0'); delete t.md5list; }
 const TODAY = new Date(NOW).toISOString().slice(0, 10);
 const HEX64 = /^[0-9a-f]{64}$/;
 const removedV2 = new Set();
@@ -619,10 +621,12 @@ function offerTransfer(q, r, w) {
     const k = knownEntry(w), L = k && k.entry;
     if (!L || !liveLegacySet.has(L) || transfers[L] || (r.res.q2 ?? 0) < (CONFIG.newHashMinQuality ?? 50)) return;
     const onList = !!md5ListKind(q.md5);
-    if (onList && k.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: r.res.h2, how: 'md5list', src: q.md5, at: TODAY }; delete transferQueue[L]; return; }
+    // Which files are on your MD5 list is never written in the clear (the data branch is public): no file
+    // name for these moves, and every waiting image carries the same-sized encrypted note ("1" = on it).
+    if (onList && k.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: r.res.h2, how: 'md5list', at: TODAY }; delete transferQueue[L]; return; }
     if (transferQueue[L] || (transferRejected[L] || []).includes(q.md5)) return;
     transferQueue[L] = { h2: r.res.h2, q2: r.res.q2, d1: k.d, md5: q.md5, board: q.board, tim: q.tim, thread: q.thread, post: q.post,
-        ...(onList ? { md5list: true } : {}), preview: encryptPreview(r.res.preview), at: TODAY };
+        note: encryptStr(onList ? '1' : '0'), preview: encryptPreview(r.res.preview), at: TODAY };
 }
 function measureHash2(matched, chosen) {
     const succ = Object.entries(successors).map(([entry, s]) => ({ entry, id: s.id, h2: s.h2 }));
@@ -635,8 +639,7 @@ function measureHash2(matched, chosen) {
     for (const { q, r, w } of matched) {
         const k = knownEntry(w), s = successors[k.entry];
         const d2 = s ? Math.min(hexDistance(r.res.h2, s.h2), hexDistance(r.res.h2m, s.h2)) : null;
-        const ml = md5ListKind(q.md5);
-        lines.push(JSON.stringify({ t: day, md5: q.md5, board: q.board, tim: q.tim, entry: k.entry, d1: k.d, h2: r.res.h2, q2: r.res.q2, ...(s ? { src: s.id, d2 } : {}), ...(ml ? { md5list: ml } : {}) }));
+        lines.push(JSON.stringify({ t: day, md5: q.md5, board: q.board, tim: q.tim, entry: k.entry, d1: k.d, h2: r.res.h2, q2: r.res.q2, ...(s ? { src: s.id, d2 } : {}) }));
         if (s && probes.length < 40) probes.push({ entry: k.entry, src: s.id, d1: k.d, d2, q2: r.res.q2, dataUrl: r.dataUrl });
     }
     // New images: how near each is, in the new hash, to an image you accepted (kept when within 64 of 256).
@@ -644,11 +647,12 @@ function measureHash2(matched, chosen) {
     // Files on your MD5 list this run: filtered by the old hash, or not (sent to the model).
     const onList = matched.filter(({ q }) => md5ListKind(q.md5)).length, offList = chosen.filter(it => md5ListKind(it.md5)).length;
     if (onList || offList) { metrics.md5listMatched = onList; metrics.md5listNotMatched = offList; }
-    if (lines.length) {
-        const file = statePath('v2_matches.jsonl');
-        const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
-        fs.writeFileSync(file, old.concat(lines).slice(-30000).join('\n') + '\n');
-    }
+    const file = statePath('v2_matches.jsonl');
+    let old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+    // Rows written 2026-12-26 to 12-29 said which files were on your MD5 list, in the clear: taken out.
+    const leaked = old.some(l => l.includes('"md5list"'));
+    if (leaked) old = old.map(l => { if (!l.includes('"md5list"')) return l; const { md5list, ...rest } = JSON.parse(l); return JSON.stringify(rest); });
+    if (lines.length || leaked) fs.writeFileSync(file, old.concat(lines).slice(-30000).join('\n') + '\n');
     return { probes };
 }
 
@@ -913,6 +917,50 @@ function writeList() {
     writeJson(statePath('transfer_rejected.json'), transferRejected);
 }
 
+/* ------------------------------------------------------------------ archives: can they find your MD5-list files? */
+// One-time test (config archiveProbe): asks a few FoolFuuka archives for a handful of files on your MD5
+// list, by MD5, one request every 1.5 s, and fetches one thumbnail per archive that found any. Writes only
+// counts (state/archive_probe.json, public): no MD5, board or post. If archives answer, a slow lookup can
+// find the images behind old hashes nobody has posted since.
+async function archiveProbe() {
+    const all = [...md5List.own, ...md5List.auto];
+    if (!all.length) return;
+    const crypto = await import('node:crypto');
+    const sample = all.map(m => [crypto.createHash('sha256').update('probe|' + m).digest('hex'), m]).sort().slice(0, CONFIG.archiveProbeFiles ?? 6).map(([, m]) => m);
+    const archives = CONFIG.archiveProbeSites ?? ['archive.4plebs.org', 'desuarchive.org', 'archived.moe', 'thebarchive.com', 'arch.b4k.dev', 'archive.palanq.win'];
+    const out = { at: new Date().toISOString(), files: sample.length, archives: {} };
+    const t0 = Date.now();
+    for (const site of archives) {
+        const res = out.archives[site] = { statuses: {}, json: 0, found: 0, errors: [] };
+        let thumb = null;
+        for (const md5 of sample) {
+            if (Date.now() - t0 > 150e3) { res.errors.push('stopped: time budget'); break; }
+            await sleep(1500);
+            try {
+                const r = await fetch(`https://${site}/_/api/chan/search/?image=${encodeURIComponent(md5)}`, { headers: HEADERS, signal: AbortSignal.timeout(20000), redirect: 'follow' });
+                res.statuses[r.status] = (res.statuses[r.status] || 0) + 1;
+                const text = await r.text();
+                let j = null; try { j = JSON.parse(text); } catch { if (res.errors.length < 3) res.errors.push(`not JSON (${r.headers.get('content-type') || '?'}, ${text.length} bytes${/cloudflare|cf-ray|challenge/i.test(text) ? ', Cloudflare page' : ''})`); }
+                if (!j) continue;
+                res.json++;
+                if (j.error && res.errors.length < 3) res.errors.push(`error: ${String(j.error).slice(0, 80)}`);
+                const links = [];
+                (function walk(v) { if (v && typeof v === 'object') { if (typeof v.thumb_link === 'string') links.push(v.thumb_link); Object.values(v).forEach(walk); } })(j);
+                if (links.length) { res.found++; thumb ||= links[0]; }
+            } catch (e) { if (res.errors.length < 3) res.errors.push(String(e.name || e.message).slice(0, 60)); }
+        }
+        if (thumb) {
+            try {
+                const r = await fetch(thumb, { headers: HEADERS, signal: AbortSignal.timeout(20000), redirect: 'follow' });
+                const b = Buffer.from(await r.arrayBuffer());
+                res.thumb = { status: r.status, type: r.headers.get('content-type') || '?', bytes: b.length, jpeg: b[0] === 0xff && b[1] === 0xd8 };
+            } catch (e) { res.thumb = { error: String(e.name || e.message).slice(0, 60) }; }
+        }
+    }
+    writeJson(statePath('archive_probe.json'), out);
+    log(`archive probe: ${Object.entries(out.archives).map(([s, r]) => `${s} ${r.found}/${out.files} found (${JSON.stringify(r.statuses)})`).join('; ')}`);
+}
+
 /* ------------------------------------------------------------------ trend history */
 
 // state/history.jsonl: one compact line per run, kept for CONFIG.historyMaxRuns runs (default 9000,
@@ -1012,6 +1060,7 @@ async function main() {
         ...metrics, repostAge,
     };
     writeList(); // after the batch: this run's moves to the new hash are in
+    if (CONFIG.archiveProbe && !fs.existsSync(statePath('archive_probe.json'))) await archiveProbe().catch(e => log(`archive probe failed: ${e.message}`));
     writeHistory(stats);
     (stats._history ||= []).push(stats._lastRun);
     stats._history = stats._history.slice(-60);

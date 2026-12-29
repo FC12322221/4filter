@@ -429,8 +429,8 @@ let pageHashes;
     // The "old hashes waiting" screen: one OK, one wrong.
     const P1 = 'e1'.repeat(32), P2 = 'e2'.repeat(32), Q1 = 'f1'.repeat(32), Q2 = 'f2'.repeat(32);
     fake.raw[R + 'transfers/pending.json'] = JSON.stringify({ updated: '2026-12-29', transfers: [
-        { legacy: P1, h2: Q1, q2: 80, d1: 2, md5: 'pend-1==', board: 'pol', tim: 1003, thread: 1, post: 1003, preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' },
-        { legacy: P2, h2: Q2, q2: 70, d1: 9, md5: 'pend-2==', board: 'pol', tim: 777777, thread: 1, post: 1004, md5list: true, preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' }] });
+        { legacy: P1, h2: Q1, q2: 80, d1: 2, md5: 'pend-1==', board: 'pol', tim: 1003, thread: 1, post: 1003, note: encryptStr('0'), preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' },
+        { legacy: P2, h2: Q2, q2: 70, d1: 9, md5: 'pend-2==', board: 'pol', tim: 777777, thread: 1, post: 1004, note: encryptStr('1'), preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' }] });
     ctx = await freshContext();
     pg = await openThread(ctx, { settings: S, filteredImageHashes: [P1, P2] });
     await pg.evaluate(() => openTransfers());

@@ -22,6 +22,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const f of ['collect.mjs', 'lib/secret.mjs', 'lib/hash2.mjs']) { fs.mkdirSync(path.dirname(path.join(WORK, f)), { recursive: true }); fs.copyFileSync(f === 'collect.mjs' && process.env.COLLECT_MJS ? process.env.COLLECT_MJS : path.join(REPO, f), path.join(WORK, f)); }
 const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'config.json'), 'utf8'));
 Object.assign(cfg, { boards: ['est'], priorityBoards: [], trialAllWorksafe: true, trialCapPerRun: 5, excludeBoards: [], scanBudgetMinutes: 5, quietPolls: 3, quietThreshold: 5 });
+cfg.archiveProbe = false; // never asks real archives from a test
 fs.writeFileSync(path.join(WORK, 'config.json'), JSON.stringify(cfg));
 for (const d of ['data', 'feedback', 'candidates', 'reviews']) fs.mkdirSync(path.join(WORK, d), { recursive: true });
 // collect.mjs imports playwright as a module: use the repository's copy, or wherever Node finds it.
@@ -168,7 +169,7 @@ boards.est.threads.get(exThread).push({ no: postNo++, resto: exThread, tim: tim+
 process.env.FILTER_KEY = 'test-passphrase';
 const { encryptPreview } = await import(path.join(REPO, 'lib/secret.mjs'));
 const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(path.join(IMGDIR, `${firstPost.file}.jpg`)).toString('base64'));
-const { encryptBuf } = await import(path.join(REPO, 'lib/secret.mjs'));
+const { encryptBuf, decryptStr } = await import(path.join(REPO, 'lib/secret.mjs'));
 fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSON.stringify({ own: [md5Of('copy-of-first')], auto: [] }))));
 {
     const H = c => c.repeat(64);
@@ -207,19 +208,22 @@ fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSO
         `new hash: every new image has one (and its preview's); the accepted image got a successor from its preview (${succ && succ.h2.slice(0, 12)}…)`);
     const matches = fs.readFileSync(path.join(DATA, 'state/v2_matches.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     const m = matches.find(x => x.md5 === md5Of('copy-of-first'));
-    check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && m.md5list === 'own' && man.probes?.some(p => p.entry === firstItem.hash),
+    check(!!m && m.entry === firstItem.hash && m.d1 === 0 && m.src === '20261224-000000-3' && m.d2 <= 16 && !('md5list' in m) && man.probes?.some(p => p.entry === firstItem.hash),
         `the copy filtered by the old hash is logged with its entry; new-hash distance to the successor ${m && m.d2} (taken from a 96-px preview), and it's a probe for the model`);
     const own = fs.readFileSync(path.join(DATA, 'state/v2_owner.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(x => x.key === 'thumb-yes==');
     check(!!own && /^[0-9a-f]{64}$/.test(own.h2) && own.d1 === 0 && Number.isInteger(own.d2) && own.label === 1,
         `an image you × is measured too: its new hash and distances to the old list (${own && own.d1}) and to the nearest successor (${own && own.d2})`);
     const lists = n => fs.readFileSync(path.join(DATA, 'lists', n), 'utf8').split('\n').filter(Boolean);
     const moved = JSON.parse(fs.readFileSync(path.join(DATA, 'state/transfers.json'), 'utf8'));
-    check(moved[firstItem.hash]?.how === 'md5list' && lists('transferred.txt').includes(`${firstItem.hash} ${moved[firstItem.hash].h2}`) && lists('hashes2.txt').includes(moved[firstItem.hash].h2),
+    check(moved[firstItem.hash]?.how === 'md5list' && !('src' in moved[firstItem.hash]) && lists('transferred.txt').includes(`${firstItem.hash} ${moved[firstItem.hash].h2}`) && lists('hashes2.txt').includes(moved[firstItem.hash].h2),
         'old hash matched closely (distance 0) by a file on your MD5 list: moved at once (off the live list, "old new" in transferred.txt, its new hash on the new list)');
     const pend = JSON.parse(fs.readFileSync(path.join(DATA, 'transfers/pending.json'), 'utf8')).transfers;
     const p2 = pend.find(t => t.legacy === secondItem.hash);
-    check(!!p2 && p2.md5 === md5Of('copy-of-second') && /^enc[12]:/.test(p2.preview) && /^[0-9a-f]{64}$/.test(p2.h2) && lists('hashes.txt').includes(secondItem.hash),
-        'old hash with no known source matched by another file: waits for your OK (still live meanwhile), with an encrypted preview');
+    check(!!p2 && p2.md5 === md5Of('copy-of-second') && /^enc[12]:/.test(p2.preview) && /^[0-9a-f]{64}$/.test(p2.h2) && lists('hashes.txt').includes(secondItem.hash)
+        && decryptStr(p2.note) === '0' && !('md5list' in p2),
+        'old hash with no known source matched by another file: waits for your OK (still live meanwhile), with an encrypted preview and an encrypted "on your MD5 list" note');
+    check(!fs.readFileSync(path.join(DATA, 'state/v2_matches.jsonl'), 'utf8').includes('md5list') && !JSON.stringify(moved).includes(md5Of('copy-of-first')),
+        'nothing on the public data branch says which files are on your MD5 list');
     // You approve it on the review screen.
     fs.writeFileSync(path.join(WORK, 'feedback/live-20261226.json'), JSON.stringify({ live: true, decisions: [
         { kind: 'transfer', legacy: secondItem.hash, hash2: p2.h2, md5: p2.md5, label: 1, md5: null, hash: null, at: '2026-12-26' }] }));
