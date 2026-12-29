@@ -6,7 +6,9 @@
 // screen (order, one tile per click, several batches in one commit, archive fallback on hover, a backlog in
 // screens of at most reviewChunk images, held-back checks); your decisions (hide button,
 // un-filter, Remove hash, undo) are queued and saved; the list sync (first-sync safety, "left off",
-// removed hashes stay off, fresh install).
+// removed hashes stay off, fresh install); the new hash (the same function as lib/hash2.mjs, computed and
+// cached with the old one, matched mirrored too, Transfer and its undo, × and Remove hash on the new list,
+// the sync of the new list and the moves, old hashes only this browser has, the "old hashes waiting" screen).
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -25,12 +27,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 // ---- fake servers (answer GM_xmlhttpRequest calls made by the userscript)
 const hits = {};
 const feedbackFiles = {};
-const fake = { list: null }; // what the fake servers hand out
+const fake = { list: null, raw: {} }; // what the fake servers hand out (raw: other data-branch files by path)
 const repoFiles = {};                                            // the fake repo's main: path -> text
 const git = { head: 'c0', trees: [], commits: [], puts: [] };
 function serve(method, url, headers, body) {
     const u = new URL(url);
     hits[u.pathname] = (hits[u.pathname] || 0) + 1;
+    if (u.host === 'raw.githubusercontent.com' && fake.raw[u.pathname] != null) return { status: 200, body: Buffer.from(fake.raw[u.pathname]) };
     if (u.host === 'raw.githubusercontent.com' && u.pathname === '/FC12322221/4filter/data/lists/hashes.txt') {
         if (fake.list == null) return { status: 404, body: Buffer.from('404: Not Found') };
         const etag = '"l' + fake.list.length + '"';
@@ -164,7 +167,7 @@ let pageHashes;
     const cand = (batch, n, extra) => ({ id: `${batch}-${n}`, hash: (n.toString(16).padStart(2, '0') + batch.slice(-2)).repeat(16).slice(0, 64), md5: [`m${batch}-${n}==`],
         board: 'pol', thread: 1, post: 1000 + n, tim: 900000 + n, ext: '.jpg', unsure: false, ...extra });
     repoFiles['candidates/20261225-000001.json'] = JSON.stringify({ batch: '20261225-000001', candidates: [
-        cand('20261225-000001', 1, { score: 0.999 }), cand('20261225-000001', 2, { score: 0.91 }), cand('20261225-000001', 3, { score: 0.62, unsure: true }),
+        cand('20261225-000001', 1, { score: 0.999, hash2: 'c1'.repeat(32), q2: 90 }), cand('20261225-000001', 2, { score: 0.91, hash2: 'c2'.repeat(32), q2: 20 }), cand('20261225-000001', 3, { score: 0.62, unsure: true }),
         cand('20261225-000001', 4, { score: 0.85, unsure: true, model: true })] });
     repoFiles['candidates/20261225-000002.json'] = JSON.stringify({ batch: '20261225-000002', candidates: [
         cand('20261225-000002', 1, { score: 0.995, preview: encryptPreview(fixtureDataUrl) }), cand('20261225-000002', 2, { score: 0.7, preview: encryptStr(fixtureDataUrl) }),
@@ -211,8 +214,8 @@ let pageHashes;
     check(git.commits.length === 1 && git.puts.length === 0 && fb1 && fb2 && fb1.accepted.length === 4 && fb2.accepted.sort().join() === '20261225-000002-1,20261225-000002-3' &&
         fb2.rejected.map(r => r.id + (r.check ? ':check' : '')).sort().join() === '20261225-000002-2,20261225-000002-4:check',
         `both batches saved in one commit (${git.commits.map(c => c.message).join('; ')})`);
-    const list = await pg.evaluate(() => GM_getValue('filteredImageHashes', []));
-    check(list.length === 6, `the 6 accepted hashes went on the list, the spot check you clicked included (${list.length})`);
+    const list = await pg.evaluate(() => GM_getValue('filteredImageHashes', [])), list2 = await pg.evaluate(() => GM_getValue('filteredImageHashes2', []));
+    check(list.length === 5 && list2.join() === 'c1'.repeat(32), `the 6 accepted went on the lists, the spot check you clicked included: the one with a usable new hash on the new list, the others (one near-flat, quality 20) on the old list (${list.length} + ${list2.length})`);
     await ctx.close();
 }
 
@@ -334,6 +337,124 @@ let pageHashes;
     const s4 = await pg2.evaluate(() => GM_getValue('filteredImageHashes', []));
     check(s4.length === 4, `a fresh install took the whole list (${s4.length} hashes)`);
     await ctx2.close();
+}
+// ---- run 8: the new hash: computed with the old one, matched (mirrored too), Transfer, ×, Remove hash,
+// the sync of the new list and the moves, and the "old hashes waiting" screen
+{
+    const libFn = fs.readFileSync(path.join(ROOT, 'lib/hash2.mjs'), 'utf8').match(/^export function hash2\(rgba, w, h\) \{[\s\S]*?^\}\n/m)[0].replace('export ', '');
+    const usFn = USERSCRIPT.match(/^function hash2\(rgba, w, h\) \{[\s\S]*?^\}\n/m);
+    check(!!usFn && usFn[0] === libFn, "the userscript's new hash is the collector's (lib/hash2.mjs), character for character");
+    const S = { githubRepo: 'FC12322221/4filter', githubToken: 'test-token', syncList: false, showNewFilterPopup: true, filterKey: 'test-passphrase' };
+    const allHashed = pg => pg.waitForFunction(n => document.querySelectorAll('img[data-fourfilter-ahash]').length === n, N, { timeout: 30000 });
+    const hiddenIdx = pg => pg.evaluate(() => [...document.querySelectorAll('div.postContainer')].map((pc, i) => pc.classList.contains('hidden') ? i : -1).filter(i => i >= 0));
+    const gm = (pg, ...keys) => pg.evaluate(ks => Object.fromEntries(ks.map(k => [k, GM_getValue(k, null)])), keys);
+    let ctx = await freshContext();
+    let pg = await openThread(ctx, { settings: S });
+    await allHashed(pg);
+    const h = await pg.evaluate(() => [...document.querySelectorAll('a.fileThumb > img')].map(i => ({ h2: i.getAttribute('data-fourfilter-h2'), h2m: i.getAttribute('data-fourfilter-h2m'), q2: Number(i.getAttribute('data-fourfilter-q2')) })));
+    const cache = await pg.evaluate(() => { saveHashCache(); return Object.values(GM_getValue('hashCache', {})); });
+    check(h.every(x => /^[0-9a-f]{64}$/.test(x.h2) && /^[0-9a-f]{64}$/.test(x.h2m) && Number.isInteger(x.q2)) && cache.length === N && cache.every(v => v.split(',').length === 4),
+        `every thumbnail got a new hash (and its mirror's) with the old one, from one download, cached together (quality ${Math.min(...h.map(x => x.q2))} to ${Math.max(...h.map(x => x.q2))})`);
+    await ctx.close();
+    const good = h.map((x, i) => x.q2 >= 50 ? i : -1).filter(i => i >= 0);
+    if (good.length < 4) { check(false, `fixture: only ${good.length} thumbnails of quality 50+`); }
+    const [iOld, iNew, iMir, iX] = good;
+    // An old hash, a new hash, and the mirror image's new hash on the lists; an old-format cache entry.
+    ctx = await freshContext();
+    pg = await openThread(ctx, { settings: S, filteredImageHashes: [pageHashes[iOld]], filteredImageHashes2: [h[iNew].h2, h[iMir].h2m],
+        hashCache: { [`md5-${1000 + iX}==`]: pageHashes[iX] } });
+    await allHashed(pg);
+    const hid = await hiddenIdx(pg);
+    const items = await pg.evaluate(() => [...document.querySelectorAll('#fourfilter-new-filter-panel .item')].map(d => ({ src: d.querySelector('img').src, text: d.textContent, transfer: !!d.querySelector('.transfer') })));
+    const itemOf = i => items.find(it => it.src.includes(`/${1000 + i}s.jpg`));
+    check(hid.join() === [iOld, iNew, iMir].sort((a, b) => a - b).join() && /Old hash/.test(itemOf(iOld)?.text) && itemOf(iOld)?.transfer && /New hash/.test(itemOf(iNew)?.text) && !itemOf(iNew)?.transfer && /mirrored/.test(itemOf(iMir)?.text),
+        `an old hash and the new hash (one of them of the mirror image) hid exactly their posts; only the old-hash match offers Transfer (${hid.join(' ')})`);
+    const xc = await pg.evaluate(k => { saveHashCache(); return GM_getValue('hashCache', {})[k]; }, `md5-${1000 + iX}==`);
+    check(typeof xc === 'string' && xc.split(',').length === 4, 'a cache entry from before 2.10.0 (old hash only) was hashed again, the new hash added');
+    // Transfer, then undo it.
+    await pg.click(`#fourfilter-new-filter-panel .item:has(img[src*="/${1000 + iOld}s.jpg"]) .transfer`);
+    let t = await gm(pg, 'filteredImageHashes', 'filteredImageHashes2', 'movedHashes', 'liveDecisions');
+    const tr = t.liveDecisions.find(d => d.kind === 'transfer');
+    check(t.filteredImageHashes.length === 0 && t.filteredImageHashes2.includes(h[iOld].h2) && t.movedHashes.includes(pageHashes[iOld]) &&
+        tr && tr.legacy === pageHashes[iOld] && tr.hash2 === h[iOld].h2 && tr.label === 1 && tr.via === 'browser' && tr.d1 === 0 && tr.md5 === `md5-${1000 + iOld}==` && (await hiddenIdx(pg)).includes(iOld),
+        'Transfer: the old hash left your list, the image\'s new hash joined the new one (the post stays hidden), and the move is queued as a decision');
+    await pg.click('#fourfilter-undo-toast button');
+    t = await gm(pg, 'filteredImageHashes', 'filteredImageHashes2', 'movedHashes', 'liveDecisions');
+    check(t.filteredImageHashes.includes(pageHashes[iOld]) && !t.filteredImageHashes2.includes(h[iOld].h2) && !t.movedHashes.includes(pageHashes[iOld]) &&
+        t.liveDecisions.some(d => d.kind === 'transfer' && d.legacy === pageHashes[iOld] && d.label === null) && !t.liveDecisions.some(d => d.kind === 'transfer' && d.label === 1),
+        'undoing Transfer put the old hash back, took the new one off, and replaced the decision with a withdrawal');
+    // × on an image with a usable new hash; Remove hash on the new-hash match.
+    await pg.dblclick(`#pc${1000 + iX} .fourfilter-hide-button`);
+    t = await gm(pg, 'filteredImageHashes', 'filteredImageHashes2', 'liveDecisions', 'manualHashes');
+    const man = t.liveDecisions.find(d => d.kind === 'manual');
+    check(t.filteredImageHashes2.includes(h[iX].h2) && !t.filteredImageHashes.includes(pageHashes[iX]) && man?.hash === pageHashes[iX] && man?.hash2 === h[iX].h2 && man?.q2 === h[iX].q2 && t.manualHashes.includes(h[iX].h2),
+        '×: the image went on the new list only (not the old), and its decision carries the new hash');
+    await pg.click(`#fourfilter-new-filter-panel .item:has(img[src*="/${1000 + iNew}s.jpg"]) .removehash`);
+    t = await gm(pg, 'filteredImageHashes2', 'removedHashes2', 'liveDecisions');
+    const rh2 = t.liveDecisions.find(d => d.kind === 'removehash2'), unf = t.liveDecisions.find(d => d.kind === 'unfilter');
+    check(!t.filteredImageHashes2.includes(h[iNew].h2) && t.removedHashes2.includes(h[iNew].h2) && rh2?.hash2 === h[iNew].h2 && rh2?.label === 0 && unf?.matched2 === h[iNew].h2 && !unf?.matched,
+        'Remove hash on a new-hash match took that new hash off (remembered on this device), queued as "removehash2"; the un-filter names the new hash it matched');
+    // Saving keeps decisions on the same image apart from the move of an old hash (they used to share a key).
+    await pg.evaluate(() => recordDecision({ kind: 'transfer', legacy: 'ee'.repeat(32), hash2: 'ef'.repeat(32), md5: 'md5-1003==', label: 1, via: 'browser' }));
+    await pg.evaluate(() => recordDecision({ md5: 'md5-1003==', hash: 'dd'.repeat(32), label: 0, kind: 'unfilter' }));
+    for (const k of Object.keys(feedbackFiles)) delete feedbackFiles[k];
+    await pg.evaluate(() => flushLiveDecisions());
+    const fday = Object.keys(feedbackFiles).find(f => f.startsWith('feedback/live-'));
+    const fdoc = fday && JSON.parse(Buffer.from(feedbackFiles[fday].content, 'base64').toString('utf8'));
+    check(!!fdoc && fdoc.decisions.some(d => d.kind === 'transfer' && d.md5 === 'md5-1003==') && fdoc.decisions.some(d => d.kind === 'unfilter' && d.md5 === 'md5-1003=='),
+        `saved: a move and an un-filter naming the same file are both kept (${fdoc?.decisions.length} decisions)`);
+    await ctx.close();
+
+    // The sync: the new list and the moves. LA moved (its new hash A2 is on the new list): it leaves; LB was
+    // taken off this device, so its new hash B2 isn't added; LOCAL is on neither of the repository's lists.
+    const LA = 'a1'.repeat(32), LB = 'b1'.repeat(32), LIVE = 'c3'.repeat(32), LOCAL = 'd4'.repeat(32), A2 = 'a2'.repeat(32), B2 = 'b2'.repeat(32), C2 = 'c2'.repeat(32);
+    fake.list = LIVE + '\n';
+    const R = '/FC12322221/4filter/data/';
+    fake.raw[R + 'lists/hashes2.txt'] = [A2, B2, C2].join('\n') + '\n';
+    fake.raw[R + 'lists/transferred.txt'] = `${LA} ${A2}\n${LB} ${B2}\n`;
+    fake.raw[R + 'transfers/progress.json'] = JSON.stringify({ at: '2026-12-29T12:00:00Z', startedAt: '2026-12-29', oldHashes: 10, moved: 2, movedBy: { known: 1, md5list: 1 }, waitingForYou: 2, notSeenYet: 6 });
+    ctx = await freshContext();
+    pg = await openThread(ctx, { settings: S, filteredImageHashes: [LA, LIVE, LOCAL], removedHashes: [LB], manualHashes: [LA] });
+    await pg.evaluate(() => syncList({ force: true }));
+    t = await gm(pg, 'filteredImageHashes', 'filteredImageHashes2', 'listSync', 'manualHashes');
+    const statusText = await pg.evaluate(() => transferText());
+    check(t.filteredImageHashes.sort().join() === [LIVE, LOCAL].sort().join() && t.filteredImageHashes2.sort().join() === [A2, C2].sort().join() && t.manualHashes.includes(A2) &&
+        t.listSync.localOnly.join() === LOCAL && t.listSync.moved === 1 && /2 of 10 old hashes moved/.test(statusText) && /1 of them not in the repository/.test(statusText),
+        `sync: the moved old hash left your list once its new hash was on, the new hash of one you took off wasn't added, the one only this browser has is counted ("${statusText.slice(0, 90)}…")`);
+    await pg.evaluate(() => sendLocalOnly());
+    t = await gm(pg, 'liveDecisions', 'listSync');
+    check(t.liveDecisions.some(d => d.kind === 'legacy' && d.hash === LOCAL && d.label === 1) && !t.listSync.localOnly.length, 'the old hash only this browser had is sent as a "legacy" decision');
+    await ctx.close();
+
+    // The "old hashes waiting" screen: one OK, one wrong.
+    const P1 = 'e1'.repeat(32), P2 = 'e2'.repeat(32), Q1 = 'f1'.repeat(32), Q2 = 'f2'.repeat(32);
+    fake.raw[R + 'transfers/pending.json'] = JSON.stringify({ updated: '2026-12-29', transfers: [
+        { legacy: P1, h2: Q1, q2: 80, d1: 2, md5: 'pend-1==', board: 'pol', tim: 1003, thread: 1, post: 1003, preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' },
+        { legacy: P2, h2: Q2, q2: 70, d1: 9, md5: 'pend-2==', board: 'pol', tim: 777777, thread: 1, post: 1004, md5list: true, preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' }] });
+    ctx = await freshContext();
+    pg = await openThread(ctx, { settings: S, filteredImageHashes: [P1, P2] });
+    await pg.evaluate(() => openTransfers());
+    await pg.waitForFunction(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length === 2, null, { timeout: 30000 });
+    await pg.waitForFunction(() => [...document.querySelectorAll('#fourfilter-transfer-grid img')].some(i => i.src.startsWith('data:image/')), null, { timeout: 10000 }).catch(() => {});
+    const tiles = await pg.evaluate(() => [...document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile')].map(t => ({ d1: t.querySelector('.fourfilter-d1').textContent, src: t.querySelector('img').src.slice(0, 30) })));
+    await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile')[0].click());
+    await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-wrong')[1].click());
+    for (const k of Object.keys(feedbackFiles)) delete feedbackFiles[k];
+    await pg.click('#fourfilter-transfer-save'); // saved to GitHub at once
+    await pg.waitForFunction(() => !liveFlushing && GM_getValue('liveDecisions', []).length === 0, null, { timeout: 30000 }).catch(() => {});
+    t = await gm(pg, 'filteredImageHashes', 'filteredImageHashes2', 'transferDecided', 'movedHashes');
+    const tday = Object.keys(feedbackFiles).find(f => f.startsWith('feedback/live-'));
+    const saved = tday ? JSON.parse(Buffer.from(feedbackFiles[tday].content, 'base64').toString('utf8')).decisions : [];
+    const ok1 = saved.find(d => d.kind === 'transfer' && d.legacy === P1), bad2 = saved.find(d => d.kind === 'transfer' && d.legacy === P2);
+    check(tiles[0].d1 === '2' && /MD5 list/.test(tiles[1].d1) && tiles[1].src.startsWith('data:image/') && ok1?.label === 1 && ok1?.hash2 === Q1 && ok1?.via === 'review' &&
+        bad2?.label === 0 && bad2?.md5 === 'pend-2==' && t.filteredImageHashes.join() === P2 && t.filteredImageHashes2.join() === Q1 && t.movedHashes.includes(P1) && t.transferDecided.length === 2,
+        'old hashes waiting: the one you clicked moved (its new hash on, the old one off), the one marked wrong stays and is reported with its file, both saved to GitHub at once; distances and "on your MD5 list" shown, a gone thumbnail falls back to the preview');
+    await pg.evaluate(() => openTransfers());
+    await pg.waitForFunction(() => /Nothing waiting/.test(document.querySelector('#fourfilter-transfer-status')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
+    const again = await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length);
+    check(again === 0, 'reopened before the collector catches up: the two you decided aren\'t shown again');
+    await ctx.close();
+    fake.raw = {};
 }
 await browser.close();
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');

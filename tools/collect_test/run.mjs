@@ -160,6 +160,11 @@ const exTim = boards.est.threads.get(exThread)[1].tim;      // an image you × i
 const firstBatch = batches().sort()[0], firstItem = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', firstBatch, 'manifest.json'), 'utf8')).items[0];
 const firstPost = [...boards.est.threads.values(), ...boards.trl.threads.values()].flat().find(p => p.md5 === firstItem.md5);
 boards.est.threads.get(exThread).push({ no: postNo++, resto: exThread, tim: tim++, ext: '.jpg', md5: md5Of('copy-of-first'), file: firstPost.file });
+// And a copy of another run-1 image whose old hash has no known source (only in filters.txt) and whose
+// file isn't on the MD5 list: it waits for the owner's OK.
+const secondItem = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', firstBatch, 'manifest.json'), 'utf8')).items[1];
+const secondPost = [...boards.est.threads.values(), ...boards.trl.threads.values()].flat().find(p => p.md5 === secondItem.md5);
+boards.est.threads.get(exThread).push({ no: postNo++, resto: exThread, tim: tim++, ext: '.jpg', md5: md5Of('copy-of-second'), file: secondPost.file });
 process.env.FILTER_KEY = 'test-passphrase';
 const { encryptPreview } = await import(path.join(REPO, 'lib/secret.mjs'));
 const firstPreview = encryptPreview('data:image/jpeg;base64,' + fs.readFileSync(path.join(IMGDIR, `${firstPost.file}.jpg`)).toString('base64'));
@@ -167,7 +172,7 @@ const { encryptBuf } = await import(path.join(REPO, 'lib/secret.mjs'));
 fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSON.stringify({ own: [md5Of('copy-of-first')], auto: [] }))));
 {
     const H = c => c.repeat(64);
-    fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n`);
+    fs.writeFileSync(path.join(WORK, 'data/filters.txt'), `${H('1')}\n${H('2')}\n${secondItem.hash}\n`);
     fs.writeFileSync(path.join(WORK, 'candidates/20261224-000000.json'), JSON.stringify({ batch: '20261224-000000', candidates: [
         { id: '20261224-000000-1', hash: H('a'), md5: ['acc-1=='], board: 'est', unsure: false },
         { id: '20261224-000000-3', hash: firstItem.hash, md5: [firstItem.md5], board: 'est', unsure: false, preview: firstPreview },
@@ -186,8 +191,10 @@ fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSO
     const out = await run('6', { THUMBS_DIR: path.join(WORK, 'thumbs') });
     const listFile = path.join(DATA, 'lists/hashes.txt');
     const got = fs.existsSync(listFile) ? fs.readFileSync(listFile, 'utf8') : null;
-    const want = [H('1'), H('a'), H('b'), H('c'), H('f'), firstItem.hash].sort().join('\n') + '\n';
-    check(got === want, `lists/hashes.txt = filters.txt + accepted + browser "filter it", minus "don't" and undone (${got === null ? 'missing' : got.split('\n').filter(Boolean).length + ' hashes'})`);
+    // Moved to the new list at once, so off the live old list: the first image's old hash (a copy of it is
+    // on the MD5 list) and H('f') (your ×: the collector fetched that exact image).
+    const want = [H('1'), H('a'), H('b'), H('c'), secondItem.hash].sort().join('\n') + '\n';
+    check(got === want, `lists/hashes.txt = filters.txt + accepted + browser "filter it", minus "don't", undone and moved to the new hash (${got === null ? 'missing' : got.split('\n').filter(Boolean).length + ' hashes'})`);
     check(/3 filtered in the browser/.test(out) && /\(3 in the browser\)/.test(out), 'the run counts the browser decisions (3 filter it, 3 don\'t)');
     const st = JSON.parse(fs.readFileSync(path.join(DATA, 'state/owner_examples.json'), 'utf8'));
     const newest = batches().sort().pop(), man = JSON.parse(fs.readFileSync(path.join(DATA, 'batches', newest, 'manifest.json'), 'utf8'));
@@ -205,8 +212,41 @@ fs.writeFileSync(path.join(WORK, 'data/md5list.enc'), encryptBuf(Buffer.from(JSO
     const own = fs.readFileSync(path.join(DATA, 'state/v2_owner.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(x => x.key === 'thumb-yes==');
     check(!!own && /^[0-9a-f]{64}$/.test(own.h2) && own.d1 === 0 && Number.isInteger(own.d2) && own.label === 1,
         `an image you × is measured too: its new hash and distances to the old list (${own && own.d1}) and to the nearest successor (${own && own.d2})`);
+    const lists = n => fs.readFileSync(path.join(DATA, 'lists', n), 'utf8').split('\n').filter(Boolean);
+    const moved = JSON.parse(fs.readFileSync(path.join(DATA, 'state/transfers.json'), 'utf8'));
+    check(moved[firstItem.hash]?.how === 'md5list' && lists('transferred.txt').includes(`${firstItem.hash} ${moved[firstItem.hash].h2}`) && lists('hashes2.txt').includes(moved[firstItem.hash].h2),
+        'old hash matched closely (distance 0) by a file on your MD5 list: moved at once (off the live list, "old new" in transferred.txt, its new hash on the new list)');
+    const pend = JSON.parse(fs.readFileSync(path.join(DATA, 'transfers/pending.json'), 'utf8')).transfers;
+    const p2 = pend.find(t => t.legacy === secondItem.hash);
+    check(!!p2 && p2.md5 === md5Of('copy-of-second') && /^enc[12]:/.test(p2.preview) && /^[0-9a-f]{64}$/.test(p2.h2) && lists('hashes.txt').includes(secondItem.hash),
+        'old hash with no known source matched by another file: waits for your OK (still live meanwhile), with an encrypted preview');
+    // You approve it on the review screen.
+    fs.writeFileSync(path.join(WORK, 'feedback/live-20261226.json'), JSON.stringify({ live: true, decisions: [
+        { kind: 'transfer', legacy: secondItem.hash, hash2: p2.h2, md5: p2.md5, label: 1, md5: null, hash: null, at: '2026-12-26' }] }));
     await run('7');
-    check(fs.readFileSync(listFile, 'utf8') === want, 'a second run writes the same list, byte for byte');
+    const moved7 = JSON.parse(fs.readFileSync(path.join(DATA, 'state/transfers.json'), 'utf8'));
+    const prog = JSON.parse(fs.readFileSync(path.join(DATA, 'transfers/progress.json'), 'utf8'));
+    check(moved7[secondItem.hash]?.how === 'approved' && !lists('hashes.txt').includes(secondItem.hash) && lists('hashes2.txt').includes(p2.h2)
+        && !JSON.parse(fs.readFileSync(path.join(DATA, 'transfers/pending.json'), 'utf8')).transfers.some(t => t.legacy === secondItem.hash)
+        && prog.moved === 3 && prog.movedBy.approved === 1 && prog.movedBy.md5list === 1 && prog.movedBy.known === 1 && moved7[H('f')]?.src === 'x',
+        `your OK moved it; progress: ${prog.moved} of ${prog.oldHashes} moved, ${prog.waitingForYou} waiting for you, ${prog.notSeenYet} not seen yet`);
+    const before8 = ['hashes.txt', 'hashes2.txt', 'transferred.txt'].map(n => fs.readFileSync(path.join(DATA, 'lists', n), 'utf8')).join('|');
+    await run('8');
+    check(['hashes.txt', 'hashes2.txt', 'transferred.txt'].map(n => fs.readFileSync(path.join(DATA, 'lists', n), 'utf8')).join('|') === before8, 'a run with nothing new writes the same lists, byte for byte');
+    // Undo of that OK (a withdrawal) puts the old hash back; an old hash sent from a browser joins the list,
+    // but one you removed doesn't come back that way; the archive keeps every old hash, moved or not.
+    const sent = 'cd'.repeat(32);
+    fs.writeFileSync(path.join(WORK, 'feedback/live-20261227.json'), JSON.stringify({ live: true, decisions: [
+        { kind: 'transfer', legacy: secondItem.hash, label: null, md5: null, hash: null, at: '2026-12-27' },
+        { kind: 'legacy', hash: sent, label: 1, md5: null, at: '2026-12-27' },
+        { kind: 'legacy', hash: H('2'), label: 1, md5: null, at: '2026-12-27' }] }));
+    await run('9');
+    const moved9 = JSON.parse(fs.readFileSync(path.join(DATA, 'state/transfers.json'), 'utf8'));
+    check(!moved9[secondItem.hash] && lists('hashes.txt').includes(secondItem.hash) && !lists('transferred.txt').some(l => l.startsWith(secondItem.hash)) && !lists('hashes2.txt').includes(p2.h2),
+        'undoing your OK in the browser took the move back: the old hash is live again, its new hash off the new list');
+    check(lists('hashes.txt').includes(sent) && !lists('hashes.txt').includes(H('2')), 'an old hash sent from a browser joined the list; one removed earlier (H(2), "don\'t") stayed off');
+    const arch = lists('legacy-archive.txt');
+    check(arch.includes(firstItem.hash) && arch.includes(secondItem.hash) && arch.includes(H('f')) && arch.includes(sent), `the archive keeps every old hash, moved or not (${arch.length})`);
 }
 
 server.close();

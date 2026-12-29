@@ -43,6 +43,8 @@ def browser_labels(root):
                 found.append((str(d.get('at') or ''), path, i, d))
     labels = {}
     for _, _, _, d in sorted(found, key=lambda x: x[:3]):
+        if d.get('kind') in ('transfer', 'removehash2', 'legacy'):
+            continue  # moves to the new hash and old hashes sent from a browser: about list entries, not about what an image is
         key = d.get('md5') or (d.get('hash') or '').lower() or None
         if not key:
             continue

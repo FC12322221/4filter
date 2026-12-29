@@ -73,5 +73,8 @@
   "trialMinScore": 0.5,
   "heldBackCheckRate": 0.2,
   "spotCheckRate": 0.01,
+  "newHashDistance": 32,
+  "newHashMinQuality": 50,
+  "md5ListMoveDistance": 4,
   "clearedMaxScore": 0.5
 }

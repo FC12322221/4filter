@@ -109,14 +109,14 @@ function loadHashes(file) {
 }
 // Your review decisions (feedback/<batch>.json, written by the userscript's review screen).
 function loadDecisions() {
-    const accepted = [], rejected = [], pending = [], acceptedCands = [];
+    const accepted = [], rejected = [], pending = [], acceptedCands = [], pending2 = [];
     const md5s = new Set(); // files already decided or awaiting a decision: exact reposts need no download
     const fbDir = path.join(ROOT, 'feedback'), cDir = path.join(ROOT, 'candidates');
     const decidedFiles = new Set(fs.existsSync(fbDir) ? fs.readdirSync(fbDir).filter(n => n.endsWith('.json')) : []);
     // Flagged candidates you haven't reviewed yet: near-copies of these shouldn't be sent for review again.
     if (fs.existsSync(cDir)) for (const f of fs.readdirSync(cDir).filter(n => n.endsWith('.json') && !decidedFiles.has(n))) {
         const cands = readJson(path.join(cDir, f), null);
-        if (cands) for (const c of cands.candidates) { pending.push(c.hash); for (const m of [].concat(c.md5 || [])) md5s.add(m); }
+        if (cands) for (const c of cands.candidates) { pending.push(c.hash); if (c.hash2) pending2.push(c.hash2); for (const m of [].concat(c.md5 || [])) md5s.add(m); }
     }
     for (const f of decidedFiles) {
         const fb = readJson(path.join(fbDir, f), null);
@@ -137,15 +137,18 @@ function loadDecisions() {
     const list = [...new Set([...loadHashes(path.join(ROOT, 'data', 'filters.txt')), ...accepted, ...browserYes])]
         .filter(h => /^[0-9a-f]{64}$/.test(h) && browser.byHash.get(h) !== 0);
     return {
-        accepted, pending, md5s, list, browserYes, browserNo, examples: browser.examples, acceptedCands,
+        accepted, pending, md5s, list, browserYes, browserNo, examples: browser.examples, acceptedCands, pending2,
+        transferDecisions: browser.transferDecisions, manualH2: browser.manualH2,
         rejected: [...rejected.filter(h => browser.byHash.get(h) !== 1), ...browserNo],
     };
 }
 // feedback/live-<day>.json, written by the userscript: {decisions: [{md5, hash, label, kind, at}]}.
 // label 1 = filter it, 0 = don't, null = an undo of an earlier decision on that image. kind: "live" (✓/✗
 // on the live model's calls; also when missing), "manual" (the hide button), "unfilter" (shown again from
-// the corner panel: the image's own hash), "removehash" (a stored hash taken off the list). The latest
-// decision per hash counts (by day, then file, then order in the file).
+// the corner panel: the image's own hash), "removehash" (a stored hash taken off the list), "legacy" (an
+// old hash only that browser had, sent so the collector looks for its images: never overrides a removal),
+// "transfer" / "removehash2" (the move to the new hash; see below). The latest decision per hash counts
+// (by day, then file, then order in the file).
 function loadBrowserDecisions(fbDir) {
     const found = [];
     if (fs.existsSync(fbDir)) for (const f of fs.readdirSync(fbDir).filter(n => /^live-.*\.json$/.test(n)).sort()) {
@@ -155,7 +158,14 @@ function loadBrowserDecisions(fbDir) {
     found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) || a[2] - b[2]);
     const byHash = new Map(), hashOfMd5 = new Map(), md5s = new Set();
     const examples = new Map(); // md5 or hash -> your latest decision naming its thumbnail (board, tim)
+    const transferDecisions = [], manualH2 = new Map(); // your transfer OKs and rejections; new hashes of your ×
     for (const [, , , d] of found) {
+        if (d.kind === 'transfer' || d.kind === 'removehash2') { transferDecisions.push(d); continue; }
+        const dh = typeof d.hash === 'string' ? d.hash.toLowerCase() : '';
+        if (d.kind === 'legacy' && byHash.get(dh) === 0) continue;
+        if ((d.kind === 'manual' || d.label == null) && /^[0-9a-f]{64}$/.test(dh)) {
+            if (d.label === 1 && /^[0-9a-f]{64}$/i.test(d.hash2 || '') && !(d.q2 < (CONFIG.newHashMinQuality ?? 50))) manualH2.set(dh, d.hash2.toLowerCase()); else manualH2.delete(dh);
+        }
         const exKey = (typeof d.md5 === 'string' && d.md5) || (typeof d.hash === 'string' && d.hash.toLowerCase()) || null;
         if (exKey && d.label == null) examples.delete(exKey);
         else if (exKey && (d.label === 0 || d.label === 1) && /^\w+$/.test(String(d.board || '')) && Number.isSafeInteger(d.tim))
@@ -170,10 +180,57 @@ function loadBrowserDecisions(fbDir) {
         if (d.label === 0 || d.label === 1) byHash.set(hash, d.label);
         else if (d.label == null) byHash.delete(hash);
     }
-    return { byHash, md5s, examples: [...examples.values()] };
+    return { byHash, md5s, examples: [...examples.values()], transferDecisions, manualH2 };
 }
 const decisions = loadDecisions();
-const knownHashes = [...new Set([...decisions.list, ...decisions.pending])];
+
+/* ------------------------------------------------------------------ the move to the new hash */
+// Every old hash ("legacy") moves to the new hash list (lib/hash2.mjs) once it has a successor: the new
+// hash of an image it stands for. Until then it stays on the live list and keeps filtering as before.
+//   automatic: entries from images you accepted (their own image, state/v2_successors.json), your ×
+//              (the image you pressed it on), and a file on your MD5 list that an old hash matches;
+//   your OK:   any other match of an old hash goes to transfers/pending.json, shown on your review
+//              screen; the Transfer button in the corner pop-up does the same from your own browsing.
+// state/transfers.json: legacy -> {h2, how, src, at}. A moved old hash leaves lists/hashes.txt (live)
+// and is listed in lists/transferred.txt; data/legacy-archive.txt on main keeps every old hash.
+const successors = readJson(statePath('v2_successors.json'), {});
+const transfers = readJson(statePath('transfers.json'), {});
+const transferQueue = readJson(statePath('transfer_queue.json'), {});      // legacy -> the match waiting for you
+const transferRejected = readJson(statePath('transfer_rejected.json'), {}); // legacy -> MD5s you said were wrong matches
+const TODAY = new Date(NOW).toISOString().slice(0, 10);
+const HEX64 = /^[0-9a-f]{64}$/;
+const removedV2 = new Set();
+for (const d of decisions.transferDecisions) {
+    if (d.kind === 'removehash2') { if (HEX64.test(String(d.hash2 || '').toLowerCase())) removedV2.add(d.hash2.toLowerCase()); continue; }
+    const L = String(d.legacy || '').toLowerCase();
+    if (!HEX64.test(L)) continue;
+    if (d.label === 1 && HEX64.test(String(d.hash2 || '').toLowerCase())) {
+        if (!transfers[L]) transfers[L] = { h2: d.hash2.toLowerCase(), how: d.via === 'browser' ? 'browser' : 'approved', ...(d.md5 ? { src: d.md5 } : {}), at: String(d.at || TODAY).slice(0, 10) };
+        delete transferQueue[L];
+    } else if (d.label == null) { // an undo in the browser: only your own moves are taken back
+        if (transfers[L] && (transfers[L].how === 'browser' || transfers[L].how === 'approved')) delete transfers[L];
+    } else if (d.label === 0) {
+        const md5 = d.md5 || transferQueue[L]?.md5;
+        if (md5 && !(transferRejected[L] ||= []).includes(md5)) transferRejected[L].push(md5);
+        if (transferQueue[L] && (!d.md5 || transferQueue[L].md5 === d.md5)) delete transferQueue[L];
+    }
+}
+for (const L of decisions.list) {
+    if (transfers[L]) continue;
+    const s = successors[L];
+    // A near-flat image (quality under newHashMinQuality) never matches by the new hash: its old hash stays.
+    if (s && HEX64.test(s.h2) && !(s.q2 < (CONFIG.newHashMinQuality ?? 50))) transfers[L] = { h2: s.h2, how: 'known', src: s.id, at: TODAY };
+    else if (decisions.manualH2.has(L)) transfers[L] = { h2: decisions.manualH2.get(L), how: 'known', src: 'x', at: TODAY };
+}
+const listSet = new Set(decisions.list);
+const liveLegacy = decisions.list.filter(h => !transfers[h]);
+const liveLegacySet = new Set(liveLegacy);
+// The new list: successors of the old hashes on the list, and of ones only your browser had that you moved.
+const v2Of = () => [...new Set(Object.entries(transfers)
+    .filter(([L, t]) => listSet.has(L) || t.how === 'browser' || t.how === 'approved').map(([, t]) => t.h2))].filter(h => !removedV2.has(h));
+const v2Known = [...new Set([...v2Of(), ...decisions.pending2])];
+const v2Words = v2Known.map(h => hexToWordsEarly(h));
+const knownHashes = [...new Set([...liveLegacy, ...decisions.pending])];
 const rejectedWords = [...new Set(decisions.rejected)].map(h => hexToWordsEarly(h));
 function hexToWordsEarly(hex) { const w = new Uint32Array(8); for (let i = 0; i < 8; i++) w[i] = parseInt(hex.substr(i * 8, 8), 16) >>> 0; return w; }
 
@@ -195,6 +252,14 @@ function matchesList(w, list, limit = CONFIG.hammingDistance) {
         if (distance(w, k, limit) <= limit) return true;
         if (wf && distance(wf, k, limit) <= limit) return true;
     }
+    return false;
+}
+// Already filtered by the new hash: within newHashDistance (32 of 256) of the new list, mirrored too;
+// near-flat images (quality under newHashMinQuality, 50) never match by the new hash.
+function matchesV2(res) {
+    if (!res || !res.h2 || (res.q2 ?? 0) < (CONFIG.newHashMinQuality ?? 50)) return false;
+    const T = CONFIG.newHashDistance ?? 32, a = hexToWords(res.h2), b = hexToWords(res.h2m);
+    for (const k of v2Words) if (distance(a, k, T) <= T || distance(b, k, T) <= T) return true;
     return false;
 }
 // "Already filtered": within knownDistance if set, else hammingDistance. It should equal the
@@ -522,7 +587,6 @@ window.drawSheet = async function (tiles, opts) {
 // preview (the same picture at 96 px). state/v2_matches.jsonl: every image the old hash filtered, with
 // the entry it matched and how far its new hash is from that entry's successor. Up to 40 of them a run
 // go to model/score.py as "probes", so the image model can say whether they're the same picture.
-const successors = readJson(statePath('v2_successors.json'), {});
 // The owner's 4chan X MD5 filter (data/md5list.enc, encrypted: it shows what he filters): a file on it is
 // one he filters, exactly. "own": lines he added himself; "auto": lines 4filter added (hash matches he
 // didn't un-filter, and his ×). Used only to measure, for now: how often his exact files come back, and
@@ -545,6 +609,20 @@ async function buildSuccessors(page) {
         fromPreview.forEach((c, k) => { if (res[k]) { successors[c.hash] = { h2: res[k].hash, id: c.id, src: 'preview', q2: res[k].quality }; added++; } });
     }
     if (added) { writeJson(statePath('v2_successors.json'), successors); log(`new hash: ${added} successor(s) computed (${Object.keys(successors).length} in all)`); }
+}
+// An old hash on the live list matched this image. A file on your MD5 list (one you filter) moves the entry
+// now when the old hash is a close match (distance up to md5ListMoveDistance, 4: the same picture 90% of
+// the time or more, measured on entries whose image was known; at 5-15 it was about half). Otherwise the
+// image waits for your OK on the review screen, one image per entry at a time, never one you already said
+// was a wrong match for it.
+function offerTransfer(q, r, w) {
+    const k = knownEntry(w), L = k && k.entry;
+    if (!L || !liveLegacySet.has(L) || transfers[L] || (r.res.q2 ?? 0) < (CONFIG.newHashMinQuality ?? 50)) return;
+    const onList = !!md5ListKind(q.md5);
+    if (onList && k.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: r.res.h2, how: 'md5list', src: q.md5, at: TODAY }; delete transferQueue[L]; return; }
+    if (transferQueue[L] || (transferRejected[L] || []).includes(q.md5)) return;
+    transferQueue[L] = { h2: r.res.h2, q2: r.res.q2, d1: k.d, md5: q.md5, board: q.board, tim: q.tim, thread: q.thread, post: q.post,
+        ...(onList ? { md5list: true } : {}), preview: encryptPreview(r.res.preview), at: TODAY };
 }
 function measureHash2(matched, chosen) {
     const succ = Object.entries(successors).map(([entry, s]) => ({ entry, id: s.id, h2: s.h2 }));
@@ -644,9 +722,10 @@ async function buildBatch(page) {
             seen.set(seenKey(q.md5), NOW);
             const st = stats[q.board];
             const w = hexToWords(r.res.hash);
-            if (matchesKnown(w)) {
-                skippedKnown++; inc(q.board, 'known'); if (st) st.alreadyFiltered++;
-                if (r.res.h2) h2Matched.push({ q, r, w });
+            const oldMatch = matchesKnown(w);
+            if (oldMatch || matchesV2(r.res)) {
+                skippedKnown++; inc(q.board, oldMatch ? 'known' : 'known2'); if (st) st.alreadyFiltered++;
+                if (oldMatch && r.res.h2) { h2Matched.push({ q, r, w }); offerTransfer(q, r, w); }
                 continue;
             }
             if (matchesRejected(w)) { skippedRejected++; inc(q.board, 'rejected'); if (st) st.previouslyRejected = (st.previouslyRejected || 0) + 1; continue; }
@@ -695,6 +774,8 @@ async function buildBatch(page) {
             let best = null;
             for (const [entry, s] of succ) { const d = Math.min(hexDistance(h.hash, s.h2), hexDistance(h.mirror, s.h2)); if (!best || d < best.d) best = { d, entry, src: s.id }; }
             const old = ex.hash ? knownEntry(hexToWords(ex.hash)) : null, m = ex.matched && successors[ex.matched];
+            if (ex.label === 1 && ex.hash && listSet.has(ex.hash) && !transfers[ex.hash] && h.quality >= (CONFIG.newHashMinQuality ?? 50))
+                transfers[ex.hash] = { h2: h.hash, how: 'known', src: 'x', at: TODAY };
             ownerH2.push(JSON.stringify({ t: new Date(NOW).toISOString().slice(0, 10), kind: ex.kind, label: ex.label, key: ex.key, h2: h.hash, q2: h.quality,
                 ...(old ? { d1: old.d, entry1: old.entry } : {}), ...(best ? { d2: best.d, entry2: best.entry, src2: best.src } : {}),
                 ...(ex.matched ? { matched: ex.matched, ...(m ? { d2matched: Math.min(hexDistance(h.hash, m.h2), hexDistance(h.mirror, m.h2)) } : {}) } : {}) }));
@@ -802,8 +883,34 @@ function pruneSeen() {
 function writeList() {
     const dir = path.join(DATA_DIR, 'lists');
     fs.mkdirSync(dir, { recursive: true });
-    const list = [...new Set(decisions.list)].sort();
-    fs.writeFileSync(path.join(dir, 'hashes.txt'), list.length ? list.join('\n') + '\n' : '');
+    const write = (name, list) => { list = [...new Set(list)].sort(); fs.writeFileSync(path.join(dir, name), list.length ? list.join('\n') + '\n' : ''); };
+    const live = decisions.list.filter(h => !transfers[h]);
+    write('hashes.txt', live);                                            // old hashes still live
+    write('hashes2.txt', v2Of());                                         // the new list
+    // "old hash new hash" per line: the userscript drops the old hash once the new one is on its new list.
+    write('transferred.txt', Object.keys(transfers).filter(L => listSet.has(L) || ['browser', 'approved'].includes(transfers[L].how)).map(L => `${L} ${transfers[L].h2}`));
+    // Every old hash ever on the list, moved or not (data/legacy-archive.txt on main is the first snapshot).
+    const archivePath = path.join(dir, 'legacy-archive.txt');
+    write('legacy-archive.txt', [...loadHashes(archivePath), ...loadHashes(path.join(ROOT, 'data', 'legacy-archive.txt')), ...decisions.list]);
+    // Waiting for you: one image per old hash, for the review screen (previews encrypted).
+    for (const L of Object.keys(transferQueue)) if (transfers[L] || !liveLegacySet.has(L)) delete transferQueue[L];
+    const tdir = path.join(DATA_DIR, 'transfers');
+    fs.mkdirSync(tdir, { recursive: true });
+    const pending = Object.entries(transferQueue).map(([legacy, t]) => ({ legacy, ...t })).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.d1 - b.d1));
+    writeJson(path.join(tdir, 'pending.json'), { updated: TODAY, transfers: pending });
+    const how = {};
+    for (const L of decisions.list) if (transfers[L]) how[transfers[L].how] = (how[transfers[L].how] || 0) + 1;
+    const started = stats._transfer?.startedAt || TODAY;
+    const unseen = live.filter(L => !transferQueue[L]);
+    const progress = { at: new Date(NOW).toISOString(), startedAt: started, oldHashes: decisions.list.length, moved: decisions.list.length - live.length, movedBy: how,
+        waitingForYou: pending.length, notSeenYet: unseen.length, entriesWithWrongMatches: Object.keys(transferRejected).filter(L => live.includes(L)).length };
+    writeJson(path.join(tdir, 'progress.json'), progress);
+    stats._transfer = progress;
+    // After 60 days, the old hashes never matched are listed for you to decide on.
+    if ((Date.parse(TODAY) - Date.parse(started)) / 86400e3 >= 60) write('../transfers/unseen.txt', unseen); else fs.rmSync(path.join(tdir, 'unseen.txt'), { force: true });
+    writeJson(statePath('transfers.json'), transfers);
+    writeJson(statePath('transfer_queue.json'), transferQueue);
+    writeJson(statePath('transfer_rejected.json'), transferRejected);
 }
 
 /* ------------------------------------------------------------------ trend history */
@@ -845,7 +952,7 @@ async function main() {
     encryptStr('check'); // fail now, not after an hour of work, if FILTER_KEY is missing
     log(`known hashes: ${knownHashes.length} (${decisions.accepted.length} accepted, ${decisions.browserYes.length} filtered in the browser, ${decisions.pending.length} awaiting your review); rejected: ${decisions.rejected.length} (${decisions.browserNo.length} in the browser); established boards: ${CONFIG.boards.join(', ')}`);
     stats._reviewAccuracy = { accepted: decisions.accepted.length, rejected: decisions.rejected.length, browserFilter: decisions.browserYes.length, browserDont: decisions.browserNo.length };
-    writeList();
+    log(`new hash: ${decisions.list.length - liveLegacy.length} of ${decisions.list.length} old hashes moved, ${v2Known.length} on the new list`);
     applyReviews();
     let t0 = Date.now();
     await loadBoards();
@@ -904,6 +1011,7 @@ async function main() {
         jobSecondsSoFar: jobStart ? Math.round((Date.now() - jobStart) / 1000) : null,
         ...metrics, repostAge,
     };
+    writeList(); // after the batch: this run's moves to the new hash are in
     writeHistory(stats);
     (stats._history ||= []).push(stats._lastRun);
     stats._history = stats._history.slice(-60);

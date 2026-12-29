@@ -154,7 +154,7 @@ const candidate = n => {
         board: it.board, thread: it.thread, post: it.post, tim: it.tim, ext: it.ext,
         unsure: unsure.includes(n) && !heldCheck, ...(routed.includes(n) ? { model: true } : {}),
         ...(spotChecks.includes(n) || heldCheck ? { check: true } : {}), ...(heldCheck ? { held: true } : {}),
-        ...(it.score != null ? { score: it.score } : {}), ...(it.h2 ? { hash2: it.h2 } : {}),
+        ...(it.score != null ? { score: it.score } : {}), ...(it.h2 ? { hash2: it.h2, ...(it.q2 != null ? { q2: it.q2 } : {}) } : {}),
         preview: it.preview, ...(it.layout ? { layout: it.layout } : {}),
     };
 };
