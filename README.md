@@ -39,8 +39,9 @@ once an image it stands for is known, and keeps filtering as before until then:
   presses (the image you pressed it on), and an old-hash match on a file in your 4chan X MD5 filter
   (`data/md5list.enc`) at old distance 4 or less (`md5ListMoveDistance`);
 - with your OK: any other old-hash match is put in `transfers/pending.json` on the `data` branch, one image
-  per old hash, shown in the userscript's "Old hashes waiting" screen; Transfer in the corner pop-up does the
-  same from your own browsing. "Wrong" keeps the old hash and waits for its next match.
+  per old hash, shown in the userscript's "Old hashes waiting" screen. Old-hash matches the userscript sees
+  while you browse wait on the same screen (marked "here", shown first, kept on that computer only), so
+  Transfer in the corner pop-up is only a shortcut. "Wrong" keeps the old hash and waits for its next match.
 - from archives: each run looks up about 30 files from your MD5 list by MD5 on desuarchive.org (the one
   archive that answered searches and served thumbnails from GitHub Actions in a 2026-12-29 test; 4plebs,
   archived.moe and thebarchive sent Cloudflare challenges, palanq and b4k refused thumbnails). A found

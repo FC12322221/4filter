@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.10.0
+// @version      2.11.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -51,14 +51,12 @@ if (typeof GM_addValueChangeListener === "function") {
     GM_addValueChangeListener("filteredImageHashes", (k, oldValue, newValue, remote) => {
         if (!remote) return;
         filteredImageHashes = validHashes(newValue);
-        rebuildHashBinaries();
-        recheckPage();
+        rebuildSoon("list1", () => { rebuildHashBinaries(); recheckPage(); });
     });
     GM_addValueChangeListener("filteredImageHashes2", (k, oldValue, newValue, remote) => {
         if (!remote) return;
         filteredImageHashes2 = validHashes(newValue);
-        rebuildHash2Binaries();
-        recheckPage();
+        rebuildSoon("list2", () => { rebuildHash2Binaries(); recheckPage(); });
     });
     for (const key of ["alreadyNotifiedMD5s", "unfilteredMD5s", "manualHashes", "sentTo4chanX", "removedHashes", "removedHashes2", "movedHashes", "transferDecided"]) {
         GM_addValueChangeListener(key, (k, oldValue, newValue, remote) => {
@@ -96,29 +94,42 @@ const rememberRemovedHashes2 = hs => { if (hs.length) updateStoredList("removedH
 const unRemoveHash2 = h => { if (h && storedSet("removedHashes2").has(h)) updateStoredList("removedHashes2", l => l.filter(x => x !== h)); };
 // Old hashes you moved to the new hash on this device: the sync doesn't bring them back while the
 // repository catches up (it moves them too, from your saved decision).
-const rememberMovedHashes = hs => { if (hs.length) updateStoredList("movedHashes", l => [...new Set(l.concat(hs))].slice(-50000)); };
-// Changes to the two stored lists, re-read first like the other shared lists. addToList2 returns how
-// many were added.
+const rememberMovedHashes = hs => {
+    const add = [...new Set(hs)].filter(h => !storedSet("movedHashes").has(h));
+    if (add.length) updateStoredList("movedHashes", l => l.concat(add).slice(-50000));
+};
+// Changes to the two stored lists. Where the userscript manager reports other tabs' changes, the
+// in-memory copies are current and are used as they are; otherwise the stored list is re-read first,
+// so one tab doesn't overwrite another tab's additions with its own stale copy. (Re-reading and
+// re-checking a list of tens of thousands of hashes on every click made Transfer slow.)
+const LIVE_LISTS = typeof GM_addValueChangeListener === "function";
+const currentList = () => LIVE_LISTS ? filteredImageHashes : (filteredImageHashes = readStoredList());
+const currentList2 = () => LIVE_LISTS ? filteredImageHashes2 : (filteredImageHashes2 = readStoredList2());
+// addToList2 returns how many were added.
 function addToList2(hs) {
-    filteredImageHashes2 = readStoredList2();
-    const have = new Set(filteredImageHashes2), before = filteredImageHashes2.length;
-    for (const h of validHashes(hs)) if (!have.has(h)) { have.add(h); filteredImageHashes2.push(h); }
-    if (filteredImageHashes2.length === before) return 0;
+    const cur = currentList2(), have = new Set(cur), add = [];
+    for (const h of validHashes(hs)) if (!have.has(h)) { have.add(h); add.push(h); }
+    if (!add.length) return 0;
+    filteredImageHashes2 = cur.concat(add);
     GM_setValue("filteredImageHashes2", filteredImageHashes2);
-    rebuildHash2Binaries();
-    return filteredImageHashes2.length - before;
+    appendHash2Binaries(add);
+    return add.length;
 }
 function removeFromList2(hs) {
-    const drop = new Set(validHashes(hs));
-    filteredImageHashes2 = readStoredList2().filter(h => !drop.has(h));
+    const drop = new Set(validHashes(hs)), cur = currentList2();
+    if (!cur.some(h => drop.has(h))) return;
+    filteredImageHashes2 = cur.filter(h => !drop.has(h));
     GM_setValue("filteredImageHashes2", filteredImageHashes2);
     rebuildHash2Binaries();
 }
+// Returns whether any of them was on the list.
 function removeFromList(hs) {
-    const drop = new Set(validHashes(hs));
-    filteredImageHashes = readStoredList().filter(h => !drop.has(h));
+    const drop = new Set(validHashes(hs)), cur = currentList();
+    if (!cur.some(h => drop.has(h))) return false;
+    filteredImageHashes = cur.filter(h => !drop.has(h));
     GM_setValue("filteredImageHashes", filteredImageHashes);
     rebuildHashBinaries();
+    return true;
 }
 const DEFAULT_SETTINGS = {
     use4chanX: true,
@@ -183,17 +194,31 @@ function rebuildHashBinaries() {
     const words = new Uint32Array(items.length * 8), order = new Array(items.length), start = new Int32Array(HALF * HALF + 1);
     items.forEach((it, n) => { words.set(it.w, n * 8); order[n] = it.i; });
     for (let key = 0, j = 0; key < start.length; key++) { while (j < items.length && items[j].key < key) j++; start[key] = j; }
-    hashIndex = { words, order, start };
+    hashIndex = { words, order, start, hashes: items.map(it => filteredImageHashes[it.i]) };
 }
 // The new list as flat words, scanned in full: about half the bits of a new hash are set (each bit is
 // "above the median"), so the popcount index above wouldn't narrow it down. Most comparisons stop after
 // a word or two.
-let hash2Words = new Uint32Array(0);
+let hash2Words = new Uint32Array(0), hash2Hashes = [];
 function rebuildHash2Binaries() {
     const w = new Uint32Array(filteredImageHashes2.length * 8);
     filteredImageHashes2.forEach((h, i) => { const x = hexToWords(h); if (x && x.length === 8) w.set(x, i * 8); });
     hash2Words = w;
+    hash2Hashes = filteredImageHashes2.slice();
 }
+// Hashes added to the new list: appended to the scan, without rebuilding it.
+function appendHash2Binaries(hs) {
+    const w = new Uint32Array(hash2Words.length + hs.length * 8);
+    w.set(hash2Words);
+    hs.forEach((h, i) => { const x = hexToWords(h); if (x && x.length === 8) w.set(x, hash2Words.length + i * 8); });
+    hash2Words = w;
+    hash2Hashes = hash2Hashes.concat(hs);
+}
+// Another tab's change to a list: rebuilt once its burst of changes is over, not once per change.
+const rebuildSoon = (() => {
+    const timers = {};
+    return (key, fn) => { clearTimeout(timers[key]); timers[key] = setTimeout(fn, 150); };
+})();
 
 // Hash cache: image key (MD5, or board/file number for catalog thumbnails, which carry no MD5) ->
 // "old hash,new hash,new hash of the mirror image,quality", so thumbnails seen before aren't downloaded
@@ -682,7 +707,7 @@ function findHashMatch(hash) {
             const d = distanceTo(w, n, limit);
             const df = wf ? distanceTo(wf, n, limit) : 999;
             if (d <= limit || df <= limit) {
-                return { kind: "hash", storedHash: filteredImageHashes[order[n]], distance: Math.min(d, df), mirrored: df < d };
+                return { kind: "hash", storedHash: hashIndex.hashes ? hashIndex.hashes[n] : filteredImageHashes[order[n]], distance: Math.min(d, df), mirrored: df < d };
             }
         }
     }
@@ -700,7 +725,7 @@ function findHash2Match(r) {
         let d = 0, dm = 999;
         for (let k = 0; k < 8 && d <= T; k++) d += popcount32(a[k] ^ W[o + k]);
         if (b && b.length === 8) { dm = 0; for (let k = 0; k < 8 && dm <= T; k++) dm += popcount32(b[k] ^ W[o + k]); }
-        if (d <= T || dm <= T) return { kind: "hash2", storedHash: filteredImageHashes2[n], distance: Math.min(d, dm), mirrored: dm < d };
+        if (d <= T || dm <= T) return { kind: "hash2", storedHash: hash2Hashes[n] ?? filteredImageHashes2[n], distance: Math.min(d, dm), mirrored: dm < d };
     }
     return null;
 }
@@ -762,7 +787,57 @@ function queueNewFilterNotification(img, match, post, match2 = null) {
         q2: r ? r.q2 : null,
         post
     });
+    const item = newFilterQueue[newFilterQueue.length - 1];
+    if (item.legacy && item.h2) queueLocalTransfer(item);
     renderPanel();
+}
+
+// Old-hash matches seen in this browser also wait on the "old hashes waiting" screen, next to the
+// collector's (transfers/pending.json), so you don't have to press Transfer on each in the pop-up.
+// One image per old hash, the closest match kept; never one you already decided on that screen.
+// The preview is a small copy of 4chan's thumbnail, kept on this computer only, for when the thread is gone.
+const LOCAL_TRANSFER_MAX = 1000;
+function queueLocalTransfer(item) {
+    const legacy = item.legacy, k = legacy + "|" + item.md5;
+    if (!HASH_RE.test(legacy) || storedSet("movedHashes").has(legacy) || storedSet("transferDecided").has(k)) return;
+    const have = GM_getValue("localTransfers", []).find(t => t.legacy === legacy);
+    if (have && (have.md5 === item.md5 || (have.d1 ?? 99) <= (item.distance ?? 99))) return;
+    const t4 = (thumbUrl(item.img) || "").match(/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
+    const pm = (item.post?.id || "").match(/(\d+)$/);
+    const threadEl = item.post?.closest?.("div.thread");
+    const tm = (threadEl?.id || "").match(/(\d+)$/);
+    const entry = { legacy, h2: item.h2, q2: item.q2, d1: item.distance, md5: item.md5, board: t4 ? t4[1] : null, tim: t4 ? Number(t4[2]) : null,
+        thread: tm ? Number(tm[1]) : null, post: pm ? Number(pm[1]) : null, at: liveDay(), local: true, preview: null };
+    const store = e => updateStoredList("localTransfers", l => l.filter(x => x.legacy !== legacy).concat(e).slice(-LOCAL_TRANSFER_MAX));
+    store(entry);
+    smallPreview(thumbUrl(item.img)).then(preview => {
+        if (!preview) return;
+        updateStoredList("localTransfers", l => l.map(x => x.legacy === legacy && x.md5 === entry.md5 ? { ...x, preview } : x));
+    });
+}
+const dropLocalTransfers = legacies => {
+    const s = new Set(legacies);
+    if (s.size) updateStoredList("localTransfers", l => l.filter(x => !s.has(x.legacy)));
+};
+function smallPreview(url) {
+    if (!url) return Promise.resolve(null);
+    return new Promise(resolve => {
+        const im = new Image();
+        const timer = setTimeout(() => { im.src = ""; resolve(null); }, 15000);
+        im.crossOrigin = "Anonymous";
+        im.onload = () => {
+            clearTimeout(timer);
+            try {
+                const w = im.naturalWidth, h = im.naturalHeight, sc = Math.min(1, 125 / Math.max(w, h));
+                const c = document.createElement("canvas");
+                c.width = Math.max(1, Math.round(w * sc)); c.height = Math.max(1, Math.round(h * sc));
+                c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+                resolve(c.toDataURL("image/jpeg", 0.75));
+            } catch (e) { resolve(null); }
+        };
+        im.onerror = () => { clearTimeout(timer); resolve(null); };
+        im.src = url;
+    });
 }
 
 function renderPanel() {
@@ -847,23 +922,31 @@ function unfilterByIndex(idx, removeHash = false) {
 function transferByIndex(idx) {
     const item = newFilterQueue[idx];
     if (!item || !item.legacy || !item.h2) return;
-    const added = addToList2([item.h2]) > 0;
-    unRemoveHash2(item.h2);
-    const wasListed = readStoredList().includes(item.legacy);
-    removeFromList([item.legacy]);
-    rememberMovedHashes([item.legacy]);
-    // Your own × hash keeps its "no pop-up" mark in its new form.
-    const manual = isManualHash(item.legacy) && !isManualHash(item.h2);
-    if (manual) updateStoredList("manualHashes", l => l.concat(item.h2).slice(-20000));
-    const key = recordDecision({ kind: "transfer", legacy: item.legacy, hash2: item.h2, q2: item.q2, md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"),
-        label: 1, via: "browser", img: item.img, d1: item.distance });
+    // The pop-up first, so the click answers at once; the lists change just after.
     newFilterQueue.splice(idx, 1);
     renderPanel();
+    let done = null;
+    const timer = setTimeout(() => {
+        const added = addToList2([item.h2]) > 0;
+        unRemoveHash2(item.h2);
+        const wasListed = removeFromList([item.legacy]);
+        rememberMovedHashes([item.legacy]);
+        dropLocalTransfers([item.legacy]);
+        // Your own × hash keeps its "no pop-up" mark in its new form.
+        const manual = isManualHash(item.legacy) && !isManualHash(item.h2);
+        if (manual) updateStoredList("manualHashes", l => l.concat(item.h2).slice(-20000));
+        const key = recordDecision({ kind: "transfer", legacy: item.legacy, hash2: item.h2, q2: item.q2, md5: item.md5, hash: item.img?.getAttribute("data-fourfilter-ahash"),
+            label: 1, via: "browser", img: item.img, d1: item.distance });
+        done = { added, wasListed, manual, key };
+    }, 0);
     showUndoToast("Old hash moved to the new hash.", () => {
+        if (!done) { clearTimeout(timer); return; } // undone before anything changed
+        const { added, wasListed, manual, key } = done;
         if (added) removeFromList2([item.h2]);
-        if (wasListed) { filteredImageHashes = readStoredList(); if (!filteredImageHashes.includes(item.legacy)) { filteredImageHashes.push(item.legacy); GM_setValue("filteredImageHashes", filteredImageHashes); rebuildHashBinaries(); } }
+        if (wasListed) { const cur = currentList(); if (!cur.includes(item.legacy)) { filteredImageHashes = cur.concat(item.legacy); GM_setValue("filteredImageHashes", filteredImageHashes); rebuildHashBinaries(); } }
         updateStoredList("movedHashes", l => l.filter(h => h !== item.legacy));
         if (manual) updateStoredList("manualHashes", l => l.filter(h => h !== item.h2));
+        queueLocalTransfer(item); // back on the waiting screen
         if (key) liveWithdraw({ kind: "transfer", legacy: item.legacy });
     });
 }
@@ -2067,29 +2150,38 @@ async function openTransfers() {
     dlg.querySelector("#fourfilter-transfer-grid").textContent = "";
     setTransferStatus("Loading…");
     if (!dlg.open) dlg.showModal();
+    // Decided here already, or no longer on this browser's list: the collector catches up within the hour.
+    const decided = storedSet("transferDecided"), mine = new Set(readStoredList()), moved = storedSet("movedHashes");
+    const usable = t => HASH_RE.test(t.legacy || "") && HASH_RE.test(t.h2 || "") && !decided.has(transferKey(t)) && !moved.has(t.legacy);
+    // The repository's list (best effort: the ones seen in this browser show even when it can't be loaded).
+    let remote = [], remoteNote = "";
     try {
         const url = `https://raw.githubusercontent.com/${settings.githubRepo || "FC12322221/4filter"}/data/transfers/pending.json`;
         const r = await gmGet(url, { type: "text", timeout: 120000 });
-        if (r.status === 404) { transferState = { items: [], ok: new Set(), wrong: new Set(), total: 0 }; renderTransfers("The repository hasn't started moving old hashes yet."); return; }
-        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
-        const doc = JSON.parse(r.text || "{}");
-        // Decided here already, or no longer on this browser's list: the collector catches up within the hour.
-        const decided = storedSet("transferDecided"), mine = new Set(readStoredList()), moved = storedSet("movedHashes");
-        const all = (Array.isArray(doc.transfers) ? doc.transfers : []).filter(t => HASH_RE.test(t.legacy || "") && HASH_RE.test(t.h2 || "")
-            && !decided.has(transferKey(t)) && !moved.has(t.legacy));
-        transferState = { items: all.slice(0, TRANSFER_SCREEN), ok: new Set(), wrong: new Set(), total: all.length, notMine: all.filter(t => !mine.has(t.legacy)).length };
-        let undecrypted = 0;
-        await Promise.all(transferState.items.map(async t => {
-            try { t.preview = await decryptPreview(t.preview); } catch (e) { t.preview = null; undecrypted++; }
-            // Whether the file is on your MD5 list: encrypted in the repository, like the previews.
-            try { t.md5list = t.note ? (await decryptPreview(t.note)) === "1" : false; } catch (e) { t.md5list = false; }
-        }));
-        transferState.note = undecrypted ? ` ${undecrypted} stored preview(s) couldn't be decrypted (passphrase?): those tiles are blank once 4chan's thumbnail is gone.` : "";
-        renderTransfers();
+        if (r.status === 200) remote = (JSON.parse(r.text || "{}").transfers || []).filter(t => t && usable(t));
+        else if (r.status !== 404) throw new Error(`HTTP ${r.status}`);
     } catch (e) {
-        logError("Old hashes waiting: loading failed:", e);
-        setTransferStatus(`Couldn't load them: ${e.message}`, true);
+        logError("Old hashes waiting: loading the repository's list failed:", e);
+        remoteNote = ` The repository's list couldn't be loaded (${e.message}); only those seen in this browser are shown.`;
     }
+    // Seen in this browser: still on your list, and not already waiting from the repository (one image per old hash).
+    const remoteLegacy = new Set(remote.map(t => t.legacy));
+    const local = GM_getValue("localTransfers", []).filter(t => t && usable(t) && mine.has(t.legacy) && !remoteLegacy.has(t.legacy))
+        .sort((a, b) => (a.d1 ?? 99) - (b.d1 ?? 99));
+    const stale = GM_getValue("localTransfers", []).filter(t => !t || !mine.has(t.legacy) || moved.has(t.legacy)).map(t => t && t.legacy);
+    if (stale.length) dropLocalTransfers(stale);
+    const all = [...local, ...remote];
+    if (!all.length) { transferState = { items: [], ok: new Set(), wrong: new Set(), total: 0 }; renderTransfers("Nothing waiting for you." + remoteNote); return; }
+    transferState = { items: all.slice(0, TRANSFER_SCREEN), ok: new Set(), wrong: new Set(), total: all.length, local: local.length, notMine: remote.filter(t => !mine.has(t.legacy)).length };
+    let undecrypted = 0;
+    await Promise.all(transferState.items.map(async t => {
+        if (t.local) return; // its preview is a plain copy made on this computer
+        try { t.preview = await decryptPreview(t.preview); } catch (e) { t.preview = null; undecrypted++; }
+        // Whether the file is on your MD5 list: encrypted in the repository, like the previews.
+        try { t.md5list = t.note ? (await decryptPreview(t.note)) === "1" : false; } catch (e) { t.md5list = false; }
+    }));
+    transferState.note = (undecrypted ? ` ${undecrypted} stored preview(s) couldn't be decrypted (passphrase?): those tiles are blank once 4chan's thumbnail is gone.` : "") + remoteNote;
+    renderTransfers();
 }
 function renderTransfers(emptyText = null) {
     const grid = document.querySelector("#fourfilter-transfer-grid");
@@ -2103,14 +2195,14 @@ function updateTransferCounts(emptyText = null) {
     const save = document.querySelector("#fourfilter-transfer-save");
     if (save) save.disabled = !ok.size && !wrong.size;
     if (!items.length) { setTransferStatus(emptyText || "Nothing waiting for you."); return; }
-    setTransferStatus(`${total} old hash${total === 1 ? "" : "es"} waiting` + (total > items.length ? `, the first ${items.length} shown (closest matches first within each day)` : "") +
+    setTransferStatus(`${total} old hash${total === 1 ? "" : "es"} waiting` + (transferState.local ? ` (${transferState.local} seen in this browser, shown first)` : "") + (total > items.length ? `, the first ${items.length} shown (closest matches first within each day)` : "") +
         `. Selected to move: ${ok.size}; marked wrong: ${wrong.size}.` + (transferState.note || ""));
 }
 function transferTile(t) {
     const k = transferKey(t);
     const tile = document.createElement("div");
     tile.className = "fourfilter-tile" + (transferState.ok.has(k) ? " move-ok" : "") + (transferState.wrong.has(k) ? " move-wrong" : "");
-    tile.title = `Old hash ${t.legacy.slice(0, 12)}… matched at distance ${t.d1} (/${t.board}/, ${t.at})` + (t.md5list ? "; this file is on your MD5 list" : "");
+    tile.title = `Old hash ${t.legacy.slice(0, 12)}… matched at distance ${t.d1} (/${t.board}/, ${t.at})` + (t.md5list ? "; this file is on your MD5 list" : "") + (t.local ? "; seen in this browser" : "");
     const img = document.createElement("img");
     const fallback = t.preview || "";
     img.src = t.tim ? `https://i.4cdn.org/${t.board}/${t.tim}s.jpg` : fallback;
@@ -2119,7 +2211,7 @@ function transferTile(t) {
     tile.appendChild(img);
     const d = document.createElement("span");
     d.className = "fourfilter-d1";
-    d.textContent = String(t.d1) + (t.md5list ? " · MD5 list" : "");
+    d.textContent = String(t.d1) + (t.md5list ? " · MD5 list" : "") + (t.local ? " · here" : "");
     tile.appendChild(d);
     const w = document.createElement("button");
     w.type = "button";
@@ -2165,9 +2257,12 @@ function saveTransfers() {
     const manual = storedSet("manualHashes");
     const manual2 = ok.filter(t => manual.has(t.legacy) && !manual.has(t.h2)).map(t => t.h2);
     if (manual2.length) updateStoredList("manualHashes", l => l.concat(manual2).slice(-20000));
-    for (const t of ok) recordDecision({ kind: "transfer", legacy: t.legacy, hash2: t.h2, q2: t.q2, md5: t.md5, label: 1, via: "review", d1: t.d1 });
+    for (const t of ok) recordDecision({ kind: "transfer", legacy: t.legacy, hash2: t.h2, q2: t.q2, md5: t.md5, label: 1, via: t.local ? "browser" : "review", d1: t.d1 });
     for (const t of wrong) recordDecision({ kind: "transfer", legacy: t.legacy, md5: t.md5, label: 0, d1: t.d1 });
     updateStoredList("transferDecided", l => [...new Set(l.concat([...ok, ...wrong].map(transferKey)))].slice(-20000));
+    // Seen in this browser: off the waiting list once decided (a wrong one waits for its next match).
+    const doneLocal = new Set([...ok, ...wrong].filter(t => t.local).map(transferKey));
+    if (doneLocal.size) updateStoredList("localTransfers", l => l.filter(x => !doneLocal.has(transferKey(x))));
     recheckPage();
     const done = new Set([...ok, ...wrong].map(transferKey));
     transferState.items = transferState.items.filter(t => !done.has(transferKey(t)));
@@ -2209,7 +2304,7 @@ function buildReviewUI() {
     tdlg.innerHTML = `
         <span class="fourfilter-review-close" title="Close">❌</span>
         <h3>4filter: old hashes waiting to move to the new hash</h3>
-        <div id="fourfilter-transfer-help">Each image matched one of your old hashes whose own image isn't known. Click an image if it's something that old hash should filter: the old hash then moves to the new hash, using this image, and leaves your list. Mark it "wrong" if it isn't: the old hash stays, and its next match is shown instead. Images you don't click wait for next time. The number is the old hash's distance (of 256 bits): at 5 or more, the image is often a different picture from the one the old hash was made from (about half the time, measured on old hashes whose image was known), so moving it can leave copies of that other picture unfiltered until you × one.</div>
+        <div id="fourfilter-transfer-help">Each image matched one of your old hashes whose own image isn't known: found by the collector, or while you browsed (marked "here", shown first). Click an image if it's something that old hash should filter: the old hash then moves to the new hash, using this image, and leaves your list. Mark it "wrong" if it isn't: the old hash stays, and its next match is shown instead. Images you don't click wait for next time. The number is the old hash's distance (of 256 bits): at 5 or more, the image is often a different picture from the one the old hash was made from (about half the time, measured on old hashes whose image was known), so moving it can leave copies of that other picture unfiltered until you × one.</div>
         <div id="fourfilter-transfer-status"></div>
         <div id="fourfilter-transfer-grid"></div>
         <div class="fourfilter-review-actions">
