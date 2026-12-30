@@ -1,0 +1,108 @@
+{
+ "batch": "20261230-051141",
+ "reviewed": 118,
+ "flagged": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  20,
+  22
+ ],
+ "unsure": [
+  21,
+  26,
+  30,
+  32,
+  42,
+  52,
+  59,
+  24,
+  27,
+  33,
+  45,
+  47,
+  60,
+  19
+ ],
+ "reviewedAt": "2026-12-30T11:43:27.854Z",
+ "audits": 3,
+ "auditFlagged": 0,
+ "auditMissEstimate": 0,
+ "flaggedNearKnown": 6,
+ "routedToOwner": [
+  19
+ ],
+ "lowScoreToUnsure": [
+  24,
+  27,
+  33,
+  45,
+  47,
+  60
+ ],
+ "spotChecks": [
+  70,
+  113
+ ],
+ "heldBack": [
+  26,
+  30,
+  32,
+  42,
+  52,
+  59,
+  27
+ ],
+ "heldChecks": [
+  32,
+  42,
+  52
+ ],
+ "secondLook": {
+  "listed": [
+   16,
+   47,
+   19,
+   89,
+   27,
+   33,
+   24,
+   60,
+   52,
+   45,
+   94
+  ],
+  "changed": [
+   {
+    "n": 16,
+    "from": "unsure",
+    "to": "flagged"
+   },
+   {
+    "n": 52,
+    "from": "flagged",
+    "to": "unsure"
+   },
+   {
+    "n": 94,
+    "from": "flagged",
+    "to": "none"
+   }
+  ]
+ }
+}
