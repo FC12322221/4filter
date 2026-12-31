@@ -502,6 +502,19 @@ let pageHashes;
     await pg.waitForFunction(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length === 1, null, { timeout: 30000 }).catch(() => {});
     shown = await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length);
     check(shown === 1, 'with no list from the repository, the ones seen in this browser still show');
+    // Un-filter from the corner pop-up: that image isn't a match, so it leaves the waiting screen at once,
+    // isn't queued there again, and the collector's entry for the same image isn't shown either.
+    await pg.evaluate(() => { document.querySelector('#fourfilter-transfer-dialog')?.close();
+        newFilterQueue.push({ md5: 'loc-1==', key: 'loc-1==', legacy: 'c1'.repeat(32), h2: 'd1'.repeat(32), q2: 90, distance: 1, img: null, post: null }); unfilterByIndex(newFilterQueue.length - 1); });
+    lt = await pg.evaluate(() => GM_getValue('localTransfers', []));
+    const requeued = await pg.evaluate(() => { queueLocalTransfer({ md5: 'loc-1==', key: 'loc-1==', legacy: 'c1'.repeat(32), h2: 'd1'.repeat(32), q2: 90, distance: 1, img: null, post: null }); return GM_getValue('localTransfers', []).length; });
+    fake.raw[R + 'transfers/pending.json'] = JSON.stringify({ transfers: [
+        { legacy: L1, h2: N1, q2: 80, d1: 3, md5: 'loc-1==', board: 'pol', tim: 1000, thread: 1, post: 1000, note: encryptStr('0'), preview: encryptPreview(fixtureDataUrl), at: '2026-12-29' }] });
+    await pg.evaluate(() => openTransfers());
+    await pg.waitForFunction(() => !/Loading/.test(document.querySelector('#fourfilter-transfer-status').textContent), null, { timeout: 30000 }).catch(() => {});
+    shown = await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length);
+    check(lt.length === 0 && requeued === 0 && shown === 0, `un-filtering an old-hash match takes it off the waiting screen, local and collector's (${lt.length} ${requeued} ${shown})`);
+    delete fake.raw[R + 'transfers/pending.json'];
     await ctx.close();
     fake.raw = {};
 }

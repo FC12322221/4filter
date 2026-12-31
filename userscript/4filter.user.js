@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.11.0
+// @version      2.11.1
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -84,6 +84,9 @@ const forgetNotified = md5 => { alreadyNotifiedMD5s = updateStoredList("alreadyN
 // Images you un-filtered from the corner pop-up: never hidden again by hash, even if another stored
 // hash is still close enough to match (and so never put back into 4chan X's MD5 filter).
 const isUnfiltered = md5 => !!md5 && storedSet("unfilteredMD5s").has(md5);
+// A transfer entry (old hash -> this image) whose image you un-filtered: that image isn't a match, so it
+// must not be offered as the old hash's move. Keys are MD5s, or "board/tim" when the MD5 wasn't known.
+const isUnfilteredTransfer = t => !!t && (isUnfiltered(t.md5) || (!!t.board && !!t.tim && isUnfiltered(`${t.board}/${t.tim}`)));
 // Hashes you added yourself with the hide button: matches against them aren't news, so no pop-up.
 const isManualHash = h => !!h && storedSet("manualHashes").has(h);
 // Hashes taken off your list on this device: the list sync doesn't bring them back.
@@ -800,6 +803,7 @@ const LOCAL_TRANSFER_MAX = 1000;
 function queueLocalTransfer(item) {
     const legacy = item.legacy, k = legacy + "|" + item.md5;
     if (!HASH_RE.test(legacy) || storedSet("movedHashes").has(legacy) || storedSet("transferDecided").has(k)) return;
+    if (isUnfiltered(item.key) || isUnfiltered(item.md5)) return;
     const have = GM_getValue("localTransfers", []).find(t => t.legacy === legacy);
     if (have && (have.md5 === item.md5 || (have.d1 ?? 99) <= (item.distance ?? 99))) return;
     const t4 = (thumbUrl(item.img) || "").match(/i\.4cdn\.org\/(\w+)\/(\d+)s\.jpg/);
@@ -906,6 +910,12 @@ function unfilterByIndex(idx, removeHash = false) {
     // on the next page load and put its MD5 straight back into 4chan X's filter. Remember it instead.
     const key = item.key || item.md5;
     if (key) updateStoredList("unfilteredMD5s", l => l.includes(key) ? l : l.concat(key).slice(-5000));
+
+    // An un-filtered image isn't a match, so it can't be the image an old hash moves with: take it off the
+    // "old hashes waiting" screen (and the whole old hash, if Remove hash took it off your list).
+    const keys = new Set([key, item.md5].filter(Boolean));
+    updateStoredList("localTransfers", l => l.filter(x => x && !keys.has(x.md5) && !(x.board && x.tim && keys.has(`${x.board}/${x.tim}`))));
+    if (removeHash && item.legacy) dropLocalTransfers([item.legacy]);
 
     // Also take this post's MD5 back out of 4chan X's filter, so it doesn't stay hidden there.
     if (item.md5 && is4chanXActive()) {
@@ -2152,7 +2162,7 @@ async function openTransfers() {
     if (!dlg.open) dlg.showModal();
     // Decided here already, or no longer on this browser's list: the collector catches up within the hour.
     const decided = storedSet("transferDecided"), mine = new Set(readStoredList()), moved = storedSet("movedHashes");
-    const usable = t => HASH_RE.test(t.legacy || "") && HASH_RE.test(t.h2 || "") && !decided.has(transferKey(t)) && !moved.has(t.legacy);
+    const usable = t => HASH_RE.test(t.legacy || "") && HASH_RE.test(t.h2 || "") && !decided.has(transferKey(t)) && !moved.has(t.legacy) && !isUnfilteredTransfer(t);
     // The repository's list (best effort: the ones seen in this browser show even when it can't be loaded).
     let remote = [], remoteNote = "";
     try {
