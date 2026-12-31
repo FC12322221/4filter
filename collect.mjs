@@ -625,7 +625,7 @@ function offerTransfer(q, r, w) {
     // name for these moves, and every waiting image carries the same-sized encrypted note ("1" = on it).
     if (onList && k.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: r.res.h2, how: 'md5list', at: TODAY }; delete transferQueue[L]; return; }
     if (transferQueue[L] || (transferRejected[L] || []).includes(q.md5)) return;
-    transferQueue[L] = { h2: r.res.h2, q2: r.res.q2, d1: k.d, md5: q.md5, board: q.board, tim: q.tim, thread: q.thread, post: q.post,
+    transferQueue[L] = { h2: r.res.h2, q2: r.res.q2, d1: k.d, md5: q.md5, board: q.board, tim: q.tim, ext: q.ext, thread: q.thread, post: q.post,
         note: encryptStr(onList ? '1' : '0'), preview: encryptPreview(r.res.preview), at: TODAY };
 }
 function measureHash2(matched, chosen) {
@@ -999,8 +999,14 @@ async function archiveLookup(page) {
                 const text = await r.text();
                 try { j = JSON.parse(text); } catch { s.notJson++; quiet.add(site); continue; }
             } catch { continue; }
-            let thumb = null;
-            (function walk(v) { if (!thumb && v && typeof v === 'object') { if (typeof v.thumb_link === 'string' && /^https?:\/\//.test(v.thumb_link)) thumb = v.thumb_link; else Object.values(v).forEach(walk); } })(j);
+            let thumb = null, full = null;
+            (function walk(v) {
+                if (thumb || !v || typeof v !== 'object') return;
+                if (typeof v.thumb_link === 'string' && /^https?:\/\//.test(v.thumb_link)) {
+                    thumb = v.thumb_link;
+                    if (typeof v.media_link === 'string' && /^https:\/\//.test(v.media_link)) full = v.media_link;
+                } else Object.values(v).forEach(walk);
+            })(j);
             if (!thumb) continue;
             s.found++;
             let buf = null;
@@ -1020,6 +1026,9 @@ async function archiveLookup(page) {
             if (near.d <= (CONFIG.md5ListMoveDistance ?? 4)) { transfers[L] = { h2: res.h2, how: 'md5list', at: TODAY }; delete transferQueue[L]; outcome = 'm'; }
             else if (!transferQueue[L]) {
                 transferQueue[L] = { h2: res.h2, q2: res.q2, d1: near.d, md5: 'a:' + k, note: encryptStr('1'), preview: encryptPreview(res.preview), at: TODAY };
+                // The archive's full-image link, for the hover on the "old hashes waiting" screen: encrypted,
+                // since in the clear it would show which file of the MD5 list this is.
+                if (full) transferQueue[L].full = encryptStr(full);
                 outcome = 'q';
             }
             break;

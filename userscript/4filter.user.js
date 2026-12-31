@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4filter
 // @namespace    https://boards.4chan.org/
-// @version      2.11.1
+// @version      2.12.0
 // @license      GPLv3
 // @description  Filter recurring images on 4chan by perceptual hash, with a shared, reviewed filter list
 // @author       FC12322221
@@ -354,9 +354,9 @@ function main() {
         .fourfilter-link { position: absolute; bottom: 1px; right: 3px; color: #8cf; text-decoration: none; text-shadow: 0 0 2px #000; }
         .fourfilter-review-actions { text-align: center; margin-top: 0.8em; }
         .fourfilter-review-actions button { margin: 0 0.3em; }
-        #fourfilter-review-hover { display: none; position: fixed; top: 5vh; right: 2vw; z-index: 2147483647; pointer-events: none;
+        #fourfilter-review-hover, #fourfilter-transfer-hover { display: none; position: fixed; top: 5vh; right: 2vw; z-index: 2147483647; pointer-events: none;
             background: #111; border: 1px solid #888; border-radius: 6px; padding: 6px; max-width: 45vw; }
-        #fourfilter-review-hover img { display: block; max-width: calc(45vw - 12px); max-height: 80vh; object-fit: contain; }
+        #fourfilter-review-hover img, #fourfilter-transfer-hover img { display: block; max-width: calc(45vw - 12px); max-height: 80vh; object-fit: contain; }
         .fourfilter-hover-caption { color: #ccc; font-size: 12px; margin-top: 4px; }
         #fourfilter-review-btn { cursor: pointer; user-select: none; color: #e33; font-weight: bold; }
 
@@ -810,7 +810,8 @@ function queueLocalTransfer(item) {
     const pm = (item.post?.id || "").match(/(\d+)$/);
     const threadEl = item.post?.closest?.("div.thread");
     const tm = (threadEl?.id || "").match(/(\d+)$/);
-    const entry = { legacy, h2: item.h2, q2: item.q2, d1: item.distance, md5: item.md5, board: t4 ? t4[1] : null, tim: t4 ? Number(t4[2]) : null,
+    const em = (item.img?.closest?.("a.fileThumb")?.getAttribute("href") || "").match(/\/\d+(\.\w+)(?:$|[?#])/);
+    const entry = { legacy, h2: item.h2, q2: item.q2, d1: item.distance, md5: item.md5, board: t4 ? t4[1] : null, tim: t4 ? Number(t4[2]) : null, ext: em ? em[1] : null,
         thread: tm ? Number(tm[1]) : null, post: pm ? Number(pm[1]) : null, at: liveDay(), local: true, preview: null };
     const store = e => updateStoredList("localTransfers", l => l.filter(x => x.legacy !== legacy).concat(e).slice(-LOCAL_TRANSFER_MAX));
     store(entry);
@@ -1915,31 +1916,37 @@ const archiveFullImageUrls = (board, tim, ext) => Object.entries(FULL_IMAGE_ARCH
     .map(([domain]) => `https://${domain}/${board}/full_image/${tim}${ext}`);
 
 // Large preview while hovering a tile: full image from 4chan, else from an archive that keeps full
-// images for that board, else 4chan's thumbnail, else the stored preview.
-function showReviewHover(c) {
-    const box = document.querySelector("#fourfilter-review-hover");
+// images for that board, else 4chan's thumbnail, else the stored preview. With no extension known (old
+// hashes waiting from before 2.12), the image extensions are tried in turn. c.full: an archive's own link
+// to the full image (old hashes found on an archive by MD5). caption: overrides the default caption.
+const IMAGE_EXT_RE = /^\.(jpe?g|png|gif|webp)$/i;
+function showReviewHover(c, boxSelector = "#fourfilter-review-hover", caption = null) {
+    const box = document.querySelector(boxSelector);
     if (!box) return;
     const img = box.querySelector("img");
     const sources = [];
-    if (c.tim && c.ext && /^\.(jpe?g|png|gif|webp)$/i.test(c.ext)) {
-        sources.push(`https://i.4cdn.org/${c.board}/${c.tim}${c.ext}`);
-        sources.push(...archiveFullImageUrls(c.board, c.tim, c.ext));
+    if (c.full) sources.push(c.full);
+    if (c.board && c.tim) {
+        const exts = c.ext ? (IMAGE_EXT_RE.test(c.ext) ? [c.ext] : []) : [".jpg", ".png", ".gif", ".webp"];
+        for (const ext of exts) sources.push(`https://i.4cdn.org/${c.board}/${c.tim}${ext}`);
+        for (const ext of exts.slice(0, 2)) sources.push(...archiveFullImageUrls(c.board, c.tim, ext));
+        sources.push(`https://i.4cdn.org/${c.board}/${c.tim}s.jpg`);
     }
-    if (c.tim) sources.push(`https://i.4cdn.org/${c.board}/${c.tim}s.jpg`);
     if (c.preview) sources.push(c.preview);
     if (!sources.length) return;
     let i = 0;
     img.onerror = () => { if (++i < sources.length) img.src = sources[i]; };
     img.src = sources[0];
-    box.querySelector(".fourfilter-hover-caption").textContent =
-        `/${c.board}/ thread ${c.thread}` + (c.ext && !/^\.(jpe?g|png|gif|webp)$/i.test(c.ext) ? ` (${c.ext} video: showing thumbnail)` : "") + (c.unsure ? " · not sure" : "");
+    box.querySelector(".fourfilter-hover-caption").textContent = caption ??
+        (`/${c.board}/ thread ${c.thread}` + (c.ext && !IMAGE_EXT_RE.test(c.ext) ? ` (${c.ext} video: showing thumbnail)` : "") + (c.unsure ? " · not sure" : ""));
     box.style.display = "block";
 }
 
 function hideReviewHover() {
     clearTimeout(reviewHoverTimer);
-    const box = document.querySelector("#fourfilter-review-hover");
-    if (box) { box.style.display = "none"; box.querySelector("img").removeAttribute("src"); }
+    for (const box of document.querySelectorAll("#fourfilter-review-hover, #fourfilter-transfer-hover")) {
+        box.style.display = "none"; box.querySelector("img").removeAttribute("src");
+    }
 }
 
 let reviewHoverTimer = null;
@@ -2189,6 +2196,8 @@ async function openTransfers() {
         try { t.preview = await decryptPreview(t.preview); } catch (e) { t.preview = null; undecrypted++; }
         // Whether the file is on your MD5 list: encrypted in the repository, like the previews.
         try { t.md5list = t.note ? (await decryptPreview(t.note)) === "1" : false; } catch (e) { t.md5list = false; }
+        // An archive's full-image link (encrypted: it would show which file of your MD5 list this is).
+        try { t.full = t.full ? await decryptPreview(t.full) : null; if (!/^https:\/\//.test(t.full || "")) t.full = null; } catch (e) { t.full = null; }
     }));
     transferState.note = (undecrypted ? ` ${undecrypted} stored preview(s) couldn't be decrypted (passphrase?): those tiles are blank once 4chan's thumbnail is gone.` : "") + remoteNote;
     renderTransfers();
@@ -2196,6 +2205,7 @@ async function openTransfers() {
 function renderTransfers(emptyText = null) {
     const grid = document.querySelector("#fourfilter-transfer-grid");
     if (!grid) return;
+    hideReviewHover();
     grid.textContent = "";
     for (const t of transferState.items) grid.appendChild(transferTile(t));
     updateTransferCounts(emptyText);
@@ -2247,6 +2257,10 @@ function transferTile(t) {
         link.addEventListener("click", e => e.stopPropagation());
         tile.appendChild(link);
     }
+    const where = t.board ? `/${t.board}/` + (t.thread ? ` thread ${t.thread}` : "") : "found on an archive by MD5";
+    const caption = `Old hash distance ${t.d1} · ${where}` + (t.md5list ? " · on your MD5 list" : "") + (t.local ? " · seen here" : "");
+    tile.addEventListener("mouseenter", () => { clearTimeout(reviewHoverTimer); reviewHoverTimer = setTimeout(() => showReviewHover(t, "#fourfilter-transfer-hover", caption), 150); });
+    tile.addEventListener("mouseleave", hideReviewHover);
     tile.addEventListener("click", () => {
         if (transferState.ok.has(k)) transferState.ok.delete(k); else { transferState.ok.add(k); transferState.wrong.delete(k); }
         tile.classList.toggle("move-ok", transferState.ok.has(k));
@@ -2321,9 +2335,11 @@ function buildReviewUI() {
             <button type="button" id="fourfilter-transfer-all">Select all not marked wrong</button>
             <button type="button" id="fourfilter-transfer-save">Save</button>
         </div>
+        <div id="fourfilter-transfer-hover"><img alt=""><div class="fourfilter-hover-caption"></div></div>
     `;
     document.body.appendChild(tdlg);
     tdlg.querySelector(".fourfilter-review-close").addEventListener("click", () => tdlg.close());
+    tdlg.addEventListener("close", hideReviewHover);
     tdlg.querySelector("#fourfilter-transfer-all").addEventListener("click", () => {
         for (const t of transferState.items) if (!transferState.wrong.has(transferKey(t))) transferState.ok.add(transferKey(t));
         renderTransfers();

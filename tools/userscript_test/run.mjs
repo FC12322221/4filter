@@ -451,6 +451,22 @@ let pageHashes;
     await pg.waitForFunction(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile').length === 2, null, { timeout: 30000 });
     await pg.waitForFunction(() => [...document.querySelectorAll('#fourfilter-transfer-grid img')].some(i => i.src.startsWith('data:image/')), null, { timeout: 10000 }).catch(() => {});
     const tiles = await pg.evaluate(() => [...document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile')].map(t => ({ d1: t.querySelector('.fourfilter-d1').textContent, src: t.querySelector('img').src.slice(0, 30) })));
+    // Hover on that screen: the full image, its extension found by trying (pending entries from before 2.12 have none).
+    await pg.route('https://i.4cdn.org/pol/1003.png', r => r.fulfill({ status: 200, contentType: 'image/png', body: fs.readFileSync(path.join(FIX, '1003s.jpg')) }));
+    await pg.hover('#fourfilter-transfer-grid .fourfilter-tile >> nth=0');
+    await pg.waitForFunction(() => { const b = document.querySelector('#fourfilter-transfer-hover'); const i = b?.querySelector('img');
+        return b && b.style.display === 'block' && i.complete && i.naturalWidth > 0; }, null, { timeout: 10000 }).catch(() => {});
+    const tHover = await pg.evaluate(() => ({ src: document.querySelector('#fourfilter-transfer-hover img')?.src || '', cap: document.querySelector('#fourfilter-transfer-hover .fourfilter-hover-caption')?.textContent || '' }));
+    check(tHover.src === 'https://i.4cdn.org/pol/1003.png' && /distance 2/.test(tHover.cap), `old hashes waiting: hovering a tile shows the full image (${tHover.src}; ${tHover.cap})`);
+    await pg.mouse.move(0, 0);
+    await pg.waitForFunction(() => document.querySelector('#fourfilter-transfer-hover').style.display === 'none', null, { timeout: 5000 }).catch(() => {});
+    check(await pg.evaluate(() => document.querySelector('#fourfilter-transfer-hover').style.display === 'none'), 'old hashes waiting: the hover hides when the pointer leaves');
+    // Found on an archive by MD5: no 4chan post, the archive's own (decrypted) full-image link.
+    await pg.route('https://desuarchive.org/**', r => r.fulfill({ status: 200, contentType: 'image/jpeg', body: fs.readFileSync(path.join(FIX, '1000s.jpg')) }));
+    await pg.evaluate(() => showReviewHover({ full: 'https://desuarchive.org/g/image/1/2/123.jpg', preview: null }, '#fourfilter-transfer-hover', 'x'));
+    await pg.waitForFunction(() => { const i = document.querySelector('#fourfilter-transfer-hover img'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 10000 }).catch(() => {});
+    check(await pg.evaluate(() => document.querySelector('#fourfilter-transfer-hover img').src) === 'https://desuarchive.org/g/image/1/2/123.jpg', 'old hashes waiting: an archive find hovers with the archive\'s full image');
+    await pg.evaluate(() => hideReviewHover());
     await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-tile')[0].click());
     await pg.evaluate(() => document.querySelectorAll('#fourfilter-transfer-grid .fourfilter-wrong')[1].click());
     for (const k of Object.keys(feedbackFiles)) delete feedbackFiles[k];
