@@ -1,0 +1,478 @@
+{
+ "sortingModel": "mobileclip_b",
+ "labelledRows": 34920,
+ "rowsPerModel": {
+  "mobileclip_b": 27905,
+  "mobileclip_s0": 34920,
+  "clip_b16": 7808,
+  "mobileclip_b_pad": 18604,
+  "clip_l14": 7808
+ },
+ "comparedRows": 7808,
+ "positives": 1934,
+ "negatives": 5874,
+ "msPerImage": {
+  "mobileclip_s0": 41.6,
+  "mobileclip_s2": 42.2,
+  "mobileclip_b": 226.7,
+  "clip_b16": 218.9,
+  "siglip_b16": 99.7,
+  "mobileclip_b_pad": 230.4,
+  "clip_l14": 1060.9
+ },
+ "models": {
+  "mobileclip_b": {
+   "auc": 0.9497,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.719,
+     "review_workload_left": 0.447
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.439,
+     "review_workload_left": 0.665
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.242,
+     "review_workload_left": 0.816
+    }
+   },
+   "forward": {
+    "auc": 0.9432,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.681,
+      "review_workload_left": 0.461
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.521,
+      "review_workload_left": 0.591
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.424,
+      "review_workload_left": 0.669
+     }
+    },
+    "days": [
+     "20261231",
+     "20270101"
+    ],
+    "rows": 6854
+   }
+  },
+  "mobileclip_s0": {
+   "auc": 0.9396,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.668,
+     "review_workload_left": 0.485
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.398,
+     "review_workload_left": 0.696
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.229,
+     "review_workload_left": 0.825
+    }
+   },
+   "forward": {
+    "auc": 0.9319,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.641,
+      "review_workload_left": 0.492
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.478,
+      "review_workload_left": 0.625
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.347,
+      "review_workload_left": 0.728
+     }
+    },
+    "days": [
+     "20261231",
+     "20270101"
+    ],
+    "rows": 6854
+   }
+  },
+  "clip_b16": {
+   "auc": 0.9509,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.696,
+     "review_workload_left": 0.464
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.434,
+     "review_workload_left": 0.668
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.266,
+     "review_workload_left": 0.798
+    }
+   },
+   "forward": {
+    "auc": 0.9445,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.646,
+      "review_workload_left": 0.488
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.494,
+      "review_workload_left": 0.612
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.389,
+      "review_workload_left": 0.696
+     }
+    },
+    "days": [
+     "20261231",
+     "20270101"
+    ],
+    "rows": 6854
+   }
+  },
+  "mobileclip_b_pad": {
+   "auc": 0.9555,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.751,
+     "review_workload_left": 0.423
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.509,
+     "review_workload_left": 0.612
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.328,
+     "review_workload_left": 0.751
+    }
+   },
+   "forward": {
+    "auc": 0.9504,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.746,
+      "review_workload_left": 0.41
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.593,
+      "review_workload_left": 0.535
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.48,
+      "review_workload_left": 0.626
+     }
+    },
+    "days": [
+     "20261231",
+     "20270101"
+    ],
+    "rows": 6854
+   }
+  },
+  "clip_l14": {
+   "auc": 0.9628,
+   "levels": {
+    "catch_95pct": {
+     "nonmatches_cleared_without_review": 0.77,
+     "review_workload_left": 0.408
+    },
+    "catch_98pct": {
+     "nonmatches_cleared_without_review": 0.501,
+     "review_workload_left": 0.618
+    },
+    "catch_99pct": {
+     "nonmatches_cleared_without_review": 0.338,
+     "review_workload_left": 0.743
+    }
+   },
+   "forward": {
+    "auc": 0.9627,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.761,
+      "review_workload_left": 0.399
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.626,
+      "review_workload_left": 0.51
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.51,
+      "review_workload_left": 0.603
+     }
+    },
+    "days": [
+     "20261231",
+     "20270101"
+    ],
+    "rows": 6854
+   }
+  }
+ },
+ "classifiers": {
+  "current": "svm_rbf",
+  "rows": 27905,
+  "results": {
+   "logreg": {
+    "auc": 0.9485,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.736,
+      "review_workload_left": 0.507
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.461,
+      "review_workload_left": 0.696
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.278,
+      "review_workload_left": 0.817
+     }
+    },
+    "forward": {
+     "auc": 0.9619,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.788,
+       "review_workload_left": 0.422
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.65,
+       "review_workload_left": 0.529
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.527,
+       "review_workload_left": 0.62
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   },
+   "logreg_strong": {
+    "auc": 0.949,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.739,
+      "review_workload_left": 0.505
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.469,
+      "review_workload_left": 0.69
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.271,
+      "review_workload_left": 0.822
+     }
+    },
+    "forward": {
+     "auc": 0.961,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.781,
+       "review_workload_left": 0.427
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.627,
+       "review_workload_left": 0.546
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.524,
+       "review_workload_left": 0.622
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   },
+   "logreg_weak": {
+    "auc": 0.9456,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.734,
+      "review_workload_left": 0.509
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.469,
+      "review_workload_left": 0.691
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.282,
+      "review_workload_left": 0.814
+     }
+    },
+    "forward": {
+     "auc": 0.96,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.784,
+       "review_workload_left": 0.425
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.648,
+       "review_workload_left": 0.531
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.525,
+       "review_workload_left": 0.621
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   },
+   "svm_rbf": {
+    "auc": 0.9696,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.864,
+      "review_workload_left": 0.425
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.639,
+      "review_workload_left": 0.581
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.338,
+      "review_workload_left": 0.778
+     }
+    },
+    "forward": {
+     "auc": 0.9777,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.885,
+       "review_workload_left": 0.352
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.719,
+       "review_workload_left": 0.479
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.579,
+       "review_workload_left": 0.583
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   },
+   "mlp": {
+    "auc": 0.9654,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.825,
+      "review_workload_left": 0.45
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.59,
+      "review_workload_left": 0.612
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.356,
+      "review_workload_left": 0.767
+     }
+    },
+    "forward": {
+     "auc": 0.9724,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.855,
+       "review_workload_left": 0.374
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.681,
+       "review_workload_left": 0.507
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.473,
+       "review_workload_left": 0.659
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   },
+   "knn": {
+    "auc": 0.9356,
+    "levels": {
+     "catch_95pct": {
+      "nonmatches_cleared_without_review": 0.666,
+      "review_workload_left": 0.552
+     },
+     "catch_98pct": {
+      "nonmatches_cleared_without_review": 0.454,
+      "review_workload_left": 0.7
+     },
+     "catch_99pct": {
+      "nonmatches_cleared_without_review": 0.254,
+      "review_workload_left": 0.833
+     }
+    },
+    "forward": {
+     "auc": 0.9429,
+     "levels": {
+      "catch_95pct": {
+       "nonmatches_cleared_without_review": 0.709,
+       "review_workload_left": 0.478
+      },
+      "catch_98pct": {
+       "nonmatches_cleared_without_review": 0.543,
+       "review_workload_left": 0.606
+      },
+      "catch_99pct": {
+       "nonmatches_cleared_without_review": 0.412,
+       "review_workload_left": 0.702
+      }
+     },
+     "days": [
+      "20261228",
+      "20261229",
+      "20261230",
+      "20261231",
+      "20270101"
+     ],
+     "rows": 13961
+    }
+   }
+  }
+ }
+}
